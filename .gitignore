@@ -1,0 +1,50 @@
+# Purchased/reference materials and personal exports
+*.pdf
+*.PDF
+*.xlsx
+*.xls
+*.csv
+*.tsv
+private/
+data/private/
+imports/
+exports/
+tmp/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Dependencies and build output
+node_modules/
+.output/
+dist/
+build/
+coverage/
+playwright-report/
+test-results/
+
+# Cloudflare, D1, and local state
+.wrangler/
+.dev.vars
+.dev.vars.*
+*.sqlite
+*.sqlite3
+*.db
+terraform.tfstate
+terraform.tfstate.*
+.terraform/
+
+# Tool and editor state
+.pnpm-store/
+.turbo/
+.cache/
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+!.vscode/extensions.json
+!.vscode/settings.json
