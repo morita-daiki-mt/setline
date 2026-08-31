@@ -1,0 +1,22 @@
+# Setline TODO
+
+実装前または進行中の作業書を置くディレクトリです。確定した仕様は `docs/` 直下の各設計文書を正本とします。
+
+Codexで実装を行うときは、リポジトリ内の [`setline-implementation-journal`](../../.agents/skills/setline-implementation-journal/SKILL.md) SkillがこのTODOを作成・更新します。明示的に使う場合は、依頼に `$setline-implementation-journal` を含めます。
+
+日本語のTODOは [`japanese-tech-writing`](../../.agents/skills/japanese-tech-writing/SKILL.md) を使って、論理関係と表記を整えます。
+TODOは作業状況を素早く確認する文書なので、説明文向けの [`cognitive-rhythm-writing`](../../.agents/skills/cognitive-rhythm-writing/SKILL.md) は原則としてGUIDEへ適用します。
+
+## Active
+
+
+## 命名規則
+
+`M<ロードマップ番号>_<英語の作業名>_TODO.md`
+
+- 例: `M2_AUTHENTICATION_TODO.md`
+- 作業名は大文字のsnake caseにする
+- 1ファイルに1マイルストーンまたは1つの独立した作業を置く
+- 実施項目はMarkdown checkboxで管理する
+- 全項目完了かつ変更のmain反映後、残すべき情報を正式文書へ移してTODOファイルを削除する
+- この一覧用の `README.md` だけは命名規則の例外とする

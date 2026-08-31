@@ -6,12 +6,14 @@ Setlineは、筋力トレーニングの目標提示、セット記録、休憩�
 
 ## Status
 
-現在は設計完了・実装前の段階です。MVPの仕様、アーキテクチャ、UI方針、実装順を以下の文書で管理しています。
+現在は設計とM1のプロジェクト基盤まで完了しています。MVPの仕様、アーキテクチャ、UI方針、実装順を以下の文書で管理しています。
 
 - [プロダクト仕様](docs/PRODUCT.md)
 - [技術設計](docs/TECHNICAL.md)
 - [UI設計](docs/UI.md)
 - [ロードマップ](docs/ROADMAP.md)
+- [実装ガイド](docs/GUIDES/README.md)
+- [作業TODO](docs/TODO/README.md)
 
 ## Product principles
 
