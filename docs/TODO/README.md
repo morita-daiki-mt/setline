@@ -9,11 +9,12 @@ TODOは作業状況を素早く確認する文書なので、説明文向けの 
 
 ## Active
 
-- [M3: 種目、プログラム、サイクル](M3_PROGRAMS_AND_CYCLES_TODO.md)
+現在、進行中のTODOはありません。
 
 ## Completed
 
 - [M2: D1と認証](M2_AUTHENTICATION_TODO.md)
+- [M3: 種目、プログラム、サイクル](M3_PROGRAMS_AND_CYCLES_TODO.md)
 
 ## 命名規則
 

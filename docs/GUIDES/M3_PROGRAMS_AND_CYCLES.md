@@ -232,7 +232,7 @@ Round 5の変更後、`pnpm lint`、`pnpm typecheck`、`pnpm test`、`pnpm build
 
 すべて成功し、`pnpm test`は9 files / 25 tests、E2Eはdesktopとmobileの2 testsが通過した。
 
-レビューのTODO checkboxは完了にしたが、M3 TODO自体はmain反映までActiveに残す。
+レビューのTODO checkboxは完了した。
 
 ## 9. 未実装
 
@@ -242,7 +242,7 @@ Round 5の変更後、`pnpm lint`、`pnpm typecheck`、`pnpm test`、`pnpm build
 - program builderの複数Day、複数slotを編集する画面
 - ruleを画面から作成するフォーム
 
-M3のTODOはmain反映までActiveに残す。
+M3の実装はmainへ反映済みであり、TODOをCompletedへ移した。
 
 ## 10. SHOULD追補監査
 
