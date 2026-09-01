@@ -2,6 +2,7 @@ import { Button } from "@heroui/react";
 import { IconCheck } from "@tabler/icons-react";
 import { createFileRoute, redirect, useRouter } from "@tanstack/react-router";
 import { useState } from "react";
+import { WorkoutToday } from "#/components/workout";
 import { weightModes } from "#/domain/cycles";
 import { unwrapServerResponse } from "#/lib/server-response";
 import { getSession } from "#/server/auth-functions";
@@ -11,6 +12,7 @@ import {
   createProgram,
   manageExercise,
 } from "#/server/cycle-functions";
+import { getWorkoutDashboard } from "#/server/workout-functions";
 
 function localDate() {
   const date = new Date();
@@ -31,8 +33,19 @@ export const Route = createFileRoute("/")({
     return session;
   },
   loaderDeps: ({ search }) => ({ programId: search.programId }),
-  loader: async ({ deps }) =>
-    unwrapServerResponse(await createCycleDraft({ data: deps })),
+  loader: async ({ deps }) => {
+    const dashboard = unwrapServerResponse(
+      await getWorkoutDashboard({ data: {} }),
+    );
+    const draft =
+      dashboard.activeSession || dashboard.cycle
+        ? null
+        : unwrapServerResponse(await createCycleDraft({ data: deps }));
+    return {
+      draft,
+      dashboard,
+    };
+  },
   component: Today,
 });
 
@@ -107,32 +120,47 @@ function targetValidation(
 }
 
 function Today() {
-  const draft = Route.useLoaderData();
+  const { draft, dashboard } = Route.useLoaderData();
   const router = useRouter();
   const search = Route.useSearch();
+  const workout = (
+    <WorkoutToday
+      dashboard={dashboard}
+      onChanged={() => void router.invalidate()}
+    />
+  );
+
+  if (dashboard.activeSession || dashboard.cycle) return workout;
+  if (!draft) return workout;
 
   if (!draft.program) {
     return (
-      <InitialSetup
-        exercises={draft.exercises}
-        hasPrograms={draft.programs.length > 0}
-        onChanged={() => router.invalidate()}
-      />
+      <>
+        {workout}
+        <InitialSetup
+          exercises={draft.exercises}
+          hasPrograms={draft.programs.length > 0}
+          onChanged={() => router.invalidate()}
+        />
+      </>
     );
   }
 
   return (
-    <CycleSetup
-      key={`${draft.program.id}:${draft.previousCycleId ?? "initial"}`}
-      draft={draft as Draft & { program: Program }}
-      programId={search.programId}
-      onProgramChange={(programId) =>
-        router.navigate({
-          to: "/",
-          search: { programId: programId || undefined },
-        })
-      }
-    />
+    <>
+      {workout}
+      <CycleSetup
+        key={`${draft.program.id}:${draft.previousCycleId ?? "initial"}`}
+        draft={draft as Draft & { program: Program }}
+        programId={search.programId}
+        onProgramChange={(programId) =>
+          router.navigate({
+            to: "/",
+            search: { programId: programId || undefined },
+          })
+        }
+      />
+    </>
   );
 }
 
@@ -566,6 +594,7 @@ function CycleSetup({
         }),
       );
       setConfirmed(`サイクルを確定しました（${result.cycleId}）。`);
+      await router.invalidate();
     } catch (error) {
       const status =
         error instanceof Response

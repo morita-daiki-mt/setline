@@ -4,7 +4,8 @@ const port = process.env.PLAYWRIGHT_PORT ?? "3000";
 
 export default defineConfig({
   testDir: "./e2e",
-  fullyParallel: true,
+  fullyParallel: false,
+  workers: 1,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 2 : 0,
   reporter: process.env.CI ? "github" : "list",
@@ -21,7 +22,8 @@ export default defineConfig({
   ],
   webServer: {
     command: `pnpm exec vite dev --port ${port}`,
+    env: { ...process.env, SETLINE_E2E: "1" },
     url: `http://localhost:${port}`,
-    reuseExistingServer: !process.env.CI,
+    reuseExistingServer: false,
   },
 });

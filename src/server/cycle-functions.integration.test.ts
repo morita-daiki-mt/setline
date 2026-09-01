@@ -7,66 +7,7 @@ import {
   makeCycleDraft,
 } from "./cycle-functions";
 import type { ConfirmCycleInput } from "./cycle-input";
-
-type Prepared = {
-  bind: (...values: unknown[]) => Prepared;
-  all: <T>() => Promise<{ results: T[] }>;
-  first: <T>() => Promise<T | null>;
-  run: () => Promise<{ results: unknown[]; meta: { changes: number } }>;
-  execute: () => unknown;
-};
-
-function d1Adapter(db: DatabaseSync) {
-  function meta(result: unknown) {
-    const changes =
-      result && typeof result === "object" && "changes" in result
-        ? Number(result.changes)
-        : 0;
-    return { changes };
-  }
-
-  function prepare(query: string, values: unknown[] = []): Prepared {
-    const execute = () => db.prepare(query).run(...(values as never[]));
-    return {
-      bind: (...nextValues) => prepare(query, nextValues),
-      async all<T>() {
-        return {
-          results: db.prepare(query).all(...(values as never[])) as T[],
-        };
-      },
-      async first<T>() {
-        return (db.prepare(query).get(...(values as never[])) as T) ?? null;
-      },
-      async run() {
-        return { results: [], meta: meta(execute()) };
-      },
-      execute,
-    };
-  }
-
-  return {
-    prepare,
-    async batch(statements: Prepared[]) {
-      db.exec("BEGIN");
-      try {
-        const results = statements.map((statement) => {
-          return { results: [], meta: meta(statement.execute()) };
-        });
-        db.exec("COMMIT");
-        return results;
-      } catch (error) {
-        db.exec("ROLLBACK");
-        throw error;
-      }
-    },
-  } as unknown as D1Database;
-}
-
-function applyMigrations(db: DatabaseSync, migrations: string[]) {
-  for (const migration of migrations) {
-    db.exec(readFileSync(`drizzle/${migration}.sql`, "utf8"));
-  }
-}
+import { applyMigrations, d1Adapter } from "./d1-test";
 
 function applyForwardMigration(db: DatabaseSync) {
   db.exec("BEGIN");

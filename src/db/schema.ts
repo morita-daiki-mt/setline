@@ -280,3 +280,125 @@ export const cycleTarget = sqliteTable(
     index("cycle_target_cycleId_week_idx").on(table.cycleId, table.week),
   ],
 );
+
+export const workoutSession = sqliteTable(
+  "workout_session",
+  {
+    id: text().primaryKey(),
+    ownerId: text()
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    cycleId: text()
+      .notNull()
+      .references(() => cycle.id, { onDelete: "cascade" }),
+    dayId: text()
+      .notNull()
+      .references(() => programDay.id, { onDelete: "restrict" }),
+    week: integer().notNull(),
+    status: text().notNull().default("in-progress"),
+    startedAt: integer({ mode: "timestamp_ms" }).notNull(),
+    endedAt: integer({ mode: "timestamp_ms" }),
+    restEndsAt: integer({ mode: "timestamp_ms" }),
+    revision: integer().notNull().default(0),
+    operationId: text(),
+  },
+  (table) => [
+    index("workout_session_owner_started_idx").on(
+      table.ownerId,
+      table.startedAt,
+    ),
+    index("workout_session_cycle_week_idx").on(table.cycleId, table.week),
+    uniqueIndex("workout_session_owner_active_uq")
+      .on(table.ownerId)
+      .where(sql`${table.status} IN ('in-progress', 'paused')`),
+    uniqueIndex("workout_session_cycle_week_day_uq")
+      .on(table.cycleId, table.week, table.dayId)
+      .where(sql`${table.status} <> 'cancelled'`),
+  ],
+);
+
+export const sessionReadiness = sqliteTable("session_readiness", {
+  sessionId: text()
+    .primaryKey()
+    .references(() => workoutSession.id, { onDelete: "cascade" }),
+  bodyWeightGrams: integer(),
+  sleep: integer(),
+  fatigue: integer(),
+});
+
+export const sessionExercise = sqliteTable(
+  "session_exercise",
+  {
+    id: text().primaryKey(),
+    sessionId: text()
+      .notNull()
+      .references(() => workoutSession.id, { onDelete: "cascade" }),
+    slotId: text().notNull(),
+    exerciseId: text().notNull(),
+    orderIndex: integer().notNull(),
+    status: text().notNull().default("pending"),
+    exerciseSnapshot: text().notNull(),
+    slotSnapshot: text().notNull(),
+    recommendationSnapshot: text().notNull(),
+  },
+  (table) => [
+    uniqueIndex("session_exercise_session_slot_uq").on(
+      table.sessionId,
+      table.slotId,
+    ),
+    index("session_exercise_session_idx").on(table.sessionId),
+  ],
+);
+
+export const setLog = sqliteTable(
+  "set_log",
+  {
+    id: text().primaryKey(),
+    sessionExerciseId: text()
+      .notNull()
+      .references(() => sessionExercise.id, { onDelete: "cascade" }),
+    kind: text().notNull(),
+    orderIndex: integer().notNull(),
+    status: text().notNull().default("pending"),
+    recommendedWeightGrams: integer(),
+    recommendedRep: integer(),
+    actualWeightGrams: integer(),
+    actualRep: integer(),
+    leftRep: integer(),
+    rightRep: integer(),
+    targetRpe: real(),
+    rpe: real(),
+    restSeconds: integer().notNull().default(0),
+    restEndsAt: integer({ mode: "timestamp_ms" }),
+    completedAt: integer({ mode: "timestamp_ms" }),
+    skipReason: text(),
+    skipNote: text(),
+    operationId: text(),
+  },
+  (table) => [
+    uniqueIndex("set_log_exercise_kind_order_uq").on(
+      table.sessionExerciseId,
+      table.kind,
+      table.orderIndex,
+    ),
+    index("set_log_session_exercise_idx").on(table.sessionExerciseId),
+  ],
+);
+
+export const sessionReview = sqliteTable("session_review", {
+  sessionId: text()
+    .primaryKey()
+    .references(() => workoutSession.id, { onDelete: "cascade" }),
+  quickReview: text(),
+  note: text(),
+});
+
+export const tombstone = sqliteTable("tombstone", {
+  sessionId: text()
+    .primaryKey()
+    .references(() => workoutSession.id, { onDelete: "cascade" }),
+  previousStatus: text().notNull(),
+  cancelledAt: integer({ mode: "timestamp_ms" }).notNull(),
+  cancelReason: text().notNull(),
+  restoredAt: integer({ mode: "timestamp_ms" }),
+});

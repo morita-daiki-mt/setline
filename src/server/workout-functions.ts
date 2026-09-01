@@ -1,0 +1,1159 @@
+import { createServerFn } from "@tanstack/react-start";
+import type { WeightMode } from "#/domain/cycles";
+import {
+  isWorkoutComplete,
+  nextDayOrder,
+  type SetStatus,
+} from "#/domain/workouts";
+import { ownerMiddleware } from "./authorization";
+import { kgToGrams } from "./cycle-input";
+import {
+  type RecordSetInput,
+  recordSetInputSchema,
+  type StartWorkoutInput,
+  startWorkoutInputSchema,
+  type UpdateWorkoutInput,
+  updateWorkoutInputSchema,
+  workoutDashboardInputSchema,
+} from "./workout-input";
+
+type SessionStatus =
+  | "in-progress"
+  | "paused"
+  | "completed"
+  | "partially-completed"
+  | "cancelled";
+
+type SelectionSnapshot = {
+  exercise: {
+    id: string;
+    name: string;
+    weightMode: WeightMode;
+    unit: "kg";
+    minIncrementGrams: number;
+    note: string | null;
+    referenceUrl: string | null;
+  };
+  slot: {
+    id: string;
+    name: string;
+    orderIndex: number;
+    setCount: number;
+    repMin: number;
+    repMax: number;
+    targetRpe: number | null;
+    restMinSeconds: number;
+    restMaxSeconds: number;
+  };
+  day: { id: string; name: string; orderIndex: number };
+};
+
+type SessionRow = {
+  id: string;
+  ownerId: string;
+  cycleId: string;
+  dayId: string;
+  dayName: string;
+  dayOrderIndex: number;
+  week: number;
+  status: SessionStatus;
+  startedAt: number;
+  endedAt: number | null;
+  restEndsAt: number | null;
+  revision: number;
+};
+
+type SessionExerciseRow = {
+  id: string;
+  slotId: string;
+  exerciseId: string;
+  orderIndex: number;
+  status: string;
+  exerciseSnapshot: string;
+  slotSnapshot: string;
+  recommendationSnapshot: string;
+};
+
+type SetRow = {
+  id: string;
+  sessionExerciseId: string;
+  kind: "warmup" | "work" | "technique";
+  orderIndex: number;
+  status: SetStatus;
+  recommendedWeightGrams: number | null;
+  recommendedRep: number | null;
+  actualWeightGrams: number | null;
+  actualRep: number | null;
+  leftRep: number | null;
+  rightRep: number | null;
+  targetRpe: number | null;
+  rpe: number | null;
+  restSeconds: number;
+  restEndsAt: number | null;
+  completedAt: number | null;
+  skipReason: string | null;
+  skipNote: string | null;
+};
+
+async function runtimeDb() {
+  const { getRuntimeEnv } = await import("./runtime-env");
+  return getRuntimeEnv().DB;
+}
+
+function badRequest(message: string): never {
+  throw new Response(message, { status: 400 });
+}
+
+function notFound(message: string): never {
+  throw new Response(message, { status: 404 });
+}
+
+function conflict(message: string): never {
+  throw new Response(message, { status: 409 });
+}
+
+async function all<T>(db: D1Database, query: string, ...params: unknown[]) {
+  const result = await db
+    .prepare(query)
+    .bind(...params)
+    .all<T>();
+  return result.results;
+}
+
+async function first<T>(db: D1Database, query: string, ...params: unknown[]) {
+  return db
+    .prepare(query)
+    .bind(...params)
+    .first<T>();
+}
+
+function parseSnapshot<T>(value: string): T {
+  return JSON.parse(value) as T;
+}
+
+async function ownedSession(
+  db: D1Database,
+  ownerId: string,
+  sessionId: string,
+) {
+  const row = await first<SessionRow>(
+    db,
+    `SELECT ws.id, ws.ownerId, ws.cycleId, ws.dayId, pd.name AS dayName,
+            pd.orderIndex AS dayOrderIndex, ws.week, ws.status, ws.startedAt,
+            ws.endedAt, ws.restEndsAt, ws.revision
+     FROM workout_session ws
+     JOIN program_day pd ON pd.id = ws.dayId
+     WHERE ws.id = ? AND ws.ownerId = ?`,
+    sessionId,
+    ownerId,
+  );
+  if (!row) notFound("Workout session not found");
+  return row;
+}
+
+async function loadWorkout(db: D1Database, ownerId: string, sessionId: string) {
+  const session = await ownedSession(db, ownerId, sessionId);
+  const exercises = await all<SessionExerciseRow>(
+    db,
+    `SELECT id, slotId, exerciseId, orderIndex, status, exerciseSnapshot,
+            slotSnapshot, recommendationSnapshot
+     FROM session_exercise WHERE sessionId = ? ORDER BY orderIndex, id`,
+    session.id,
+  );
+  const loadedExercises = [];
+  for (const exercise of exercises) {
+    const sets = await all<SetRow>(
+      db,
+      `SELECT id, sessionExerciseId, kind, orderIndex, status,
+              recommendedWeightGrams, recommendedRep, actualWeightGrams,
+              actualRep, leftRep, rightRep, targetRpe, rpe, restSeconds,
+              restEndsAt, completedAt, skipReason, skipNote
+       FROM set_log WHERE sessionExerciseId = ?
+       ORDER BY CASE kind WHEN 'warmup' THEN 0 WHEN 'work' THEN 1 ELSE 2 END,
+                orderIndex, id`,
+      exercise.id,
+    );
+    loadedExercises.push({
+      id: exercise.id,
+      slotId: exercise.slotId,
+      exerciseId: exercise.exerciseId,
+      orderIndex: exercise.orderIndex,
+      status: exercise.status,
+      exercise: parseSnapshot<SelectionSnapshot["exercise"]>(
+        exercise.exerciseSnapshot,
+      ),
+      slot: parseSnapshot<SelectionSnapshot["slot"]>(exercise.slotSnapshot),
+      recommendation: parseSnapshot<{
+        weightGrams: number;
+        rep: number;
+        targetRpe: number | null;
+        source: string;
+      }>(exercise.recommendationSnapshot),
+      sets,
+    });
+  }
+  const review = await first<{
+    quickReview: string | null;
+    note: string | null;
+  }>(
+    db,
+    "SELECT quickReview, note FROM session_review WHERE sessionId = ?",
+    session.id,
+  );
+  return { ...session, exercises: loadedExercises, review };
+}
+
+export async function getWorkoutDashboardForOwner(
+  db: D1Database,
+  ownerId: string,
+) {
+  const activeSession = await first<{ id: string }>(
+    db,
+    `SELECT id FROM workout_session
+     WHERE ownerId = ? AND status IN ('in-progress', 'paused')
+     ORDER BY startedAt DESC LIMIT 1`,
+    ownerId,
+  );
+  const cycle = await first<{
+    id: string;
+    currentWeek: number;
+    programId: string;
+    programName: string;
+    weeks: number;
+  }>(
+    db,
+    `SELECT c.id, c.currentWeek, c.programId, p.name AS programName, p.weeks
+     FROM cycle c JOIN program p ON p.id = c.programId
+     WHERE c.ownerId = ? AND c.status = 'active' LIMIT 1`,
+    ownerId,
+  );
+  const recentSession = await first<{
+    id: string;
+    status: SessionStatus;
+    dayName: string;
+    week: number;
+    endedAt: number | null;
+  }>(
+    db,
+    `SELECT ws.id, ws.status, pd.name AS dayName, ws.week, ws.endedAt
+     FROM workout_session ws JOIN program_day pd ON pd.id = ws.dayId
+     WHERE ws.ownerId = ? AND ws.status IN ('completed', 'partially-completed', 'cancelled')
+     ORDER BY COALESCE(ws.endedAt, ws.startedAt) DESC, ws.id DESC LIMIT 1`,
+    ownerId,
+  );
+
+  if (!cycle) {
+    return {
+      cycle: null,
+      activeSession: activeSession
+        ? await loadWorkout(db, ownerId, activeSession.id)
+        : null,
+      recentSession,
+    };
+  }
+
+  const days = await all<{ id: string; orderIndex: number; name: string }>(
+    db,
+    `SELECT id, orderIndex, name FROM program_day
+     WHERE programId = ? ORDER BY orderIndex`,
+    cycle.programId,
+  );
+  const completions = await all<{
+    dayId: string;
+    dayOrderIndex: number;
+    status: SessionStatus;
+  }>(
+    db,
+    `SELECT ws.dayId, pd.orderIndex AS dayOrderIndex, ws.status
+     FROM workout_session ws JOIN program_day pd ON pd.id = ws.dayId
+     WHERE ws.cycleId = ? AND ws.week = ?
+       AND ws.status IN ('completed', 'partially-completed')
+     ORDER BY ws.endedAt, ws.id`,
+    cycle.id,
+    cycle.currentWeek,
+  );
+  const completedIds = new Set(completions.map((item) => item.dayId));
+  const suggestedOrder = nextDayOrder(
+    days.map((day) => day.orderIndex),
+    completions.map((item) => item.dayOrderIndex),
+  );
+
+  return {
+    cycle: {
+      ...cycle,
+      days: days.map((day) => ({
+        ...day,
+        completed: completedIds.has(day.id),
+      })),
+      suggestedDayId:
+        days.find((day) => day.orderIndex === suggestedOrder)?.id ?? null,
+    },
+    activeSession: activeSession
+      ? await loadWorkout(db, ownerId, activeSession.id)
+      : null,
+    recentSession,
+  };
+}
+
+export async function startWorkoutForOwner(
+  db: D1Database,
+  ownerId: string,
+  data: StartWorkoutInput,
+) {
+  const active = await first<{ id: string }>(
+    db,
+    `SELECT id FROM workout_session
+     WHERE ownerId = ? AND status IN ('in-progress', 'paused') LIMIT 1`,
+    ownerId,
+  );
+  if (active) conflict("A workout session is already active");
+
+  const cycle = await first<{
+    id: string;
+    programId: string;
+    currentWeek: number;
+  }>(
+    db,
+    `SELECT id, programId, currentWeek FROM cycle
+     WHERE ownerId = ? AND status = 'active' LIMIT 1`,
+    ownerId,
+  );
+  if (!cycle) badRequest("An active cycle is required");
+  const day = await first<{ id: string; name: string; orderIndex: number }>(
+    db,
+    `SELECT id, name, orderIndex FROM program_day
+     WHERE id = ? AND programId = ?`,
+    data.dayId,
+    cycle.programId,
+  );
+  if (!day) badRequest("Day does not belong to the active cycle program");
+  const completed = await first<{ id: string }>(
+    db,
+    `SELECT id FROM workout_session
+     WHERE cycleId = ? AND week = ? AND dayId = ?
+       AND status IN ('completed', 'partially-completed') LIMIT 1`,
+    cycle.id,
+    cycle.currentWeek,
+    day.id,
+  );
+  if (completed) conflict("The selected day is already completed");
+
+  const selections = await all<{
+    slotId: string;
+    exerciseId: string;
+    snapshot: string;
+    targetWeek: number | null;
+    weightGrams: number | null;
+    rep: number | null;
+    targetRpe: number | null;
+  }>(
+    db,
+    `SELECT css.slotId, css.exerciseId, css.snapshot, ct.week AS targetWeek,
+            ct.weightGrams, ct.rep, ct.targetRpe
+     FROM cycle_slot_selection css
+     JOIN exercise_slot es ON es.id = css.slotId
+     LEFT JOIN cycle_target ct ON ct.cycleId = css.cycleId
+       AND ct.slotId = css.slotId
+       AND ct.week = (
+         SELECT MAX(candidate.week) FROM cycle_target candidate
+         WHERE candidate.cycleId = css.cycleId
+           AND candidate.slotId = css.slotId
+           AND candidate.week IN (?, 1)
+       )
+     WHERE css.cycleId = ? AND es.dayId = ?
+     ORDER BY es.orderIndex`,
+    cycle.currentWeek,
+    cycle.id,
+    day.id,
+  );
+  if (selections.length === 0) badRequest("The selected day has no exercises");
+  if (
+    selections.some(
+      (selection) =>
+        selection.targetWeek === null ||
+        selection.weightGrams === null ||
+        selection.rep === null,
+    )
+  ) {
+    badRequest("The selected day has no approved target");
+  }
+
+  const now = Date.now();
+  const sessionId = crypto.randomUUID();
+  const sessionExercises = [];
+  const sets = [];
+  for (const selection of selections) {
+    if (
+      selection.targetWeek === null ||
+      selection.weightGrams === null ||
+      selection.rep === null
+    ) {
+      continue;
+    }
+    const snapshot = parseSnapshot<SelectionSnapshot>(selection.snapshot);
+    const sessionExerciseId = crypto.randomUUID();
+    const recommendation = {
+      weightGrams: selection.weightGrams,
+      rep: selection.rep,
+      targetRpe: selection.targetRpe,
+      source:
+        selection.targetWeek === 1 && cycle.currentWeek > 1
+          ? "week-1-carryover"
+          : "approved-target",
+    };
+    sessionExercises.push({
+      id: sessionExerciseId,
+      sessionId,
+      slotId: selection.slotId,
+      exerciseId: selection.exerciseId,
+      orderIndex: snapshot.slot.orderIndex,
+      exerciseSnapshot: JSON.stringify(snapshot.exercise),
+      slotSnapshot: JSON.stringify(snapshot.slot),
+      recommendationSnapshot: JSON.stringify(recommendation),
+    });
+    for (
+      let orderIndex = 0;
+      orderIndex < snapshot.slot.setCount;
+      orderIndex += 1
+    ) {
+      sets.push({
+        id: crypto.randomUUID(),
+        sessionExerciseId,
+        orderIndex,
+        recommendedWeightGrams: selection.weightGrams,
+        recommendedRep: selection.rep,
+        targetRpe: selection.targetRpe,
+        restSeconds: snapshot.slot.restMaxSeconds,
+      });
+    }
+  }
+  const statements = [
+    db
+      .prepare(
+        `INSERT INTO workout_session
+         (id, ownerId, cycleId, dayId, week, status, startedAt, revision)
+         VALUES (?, ?, ?, ?, ?, 'in-progress', ?, 0)`,
+      )
+      .bind(sessionId, ownerId, cycle.id, day.id, cycle.currentWeek, now),
+  ];
+  const readiness = data.readiness;
+  if (
+    readiness.bodyWeightKg !== null ||
+    readiness.sleep !== null ||
+    readiness.fatigue !== null
+  ) {
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO session_readiness
+           (sessionId, bodyWeightGrams, sleep, fatigue) VALUES (?, ?, ?, ?)`,
+        )
+        .bind(
+          sessionId,
+          readiness.bodyWeightKg === null
+            ? null
+            : kgToGrams(readiness.bodyWeightKg),
+          readiness.sleep,
+          readiness.fatigue,
+        ),
+    );
+  }
+  statements.push(
+    db
+      .prepare(
+        `INSERT INTO session_exercise
+         (id, sessionId, slotId, exerciseId, orderIndex, status,
+          exerciseSnapshot, slotSnapshot, recommendationSnapshot)
+         SELECT json_extract(value, '$.id'),
+                json_extract(value, '$.sessionId'),
+                json_extract(value, '$.slotId'),
+                json_extract(value, '$.exerciseId'),
+                json_extract(value, '$.orderIndex'), 'pending',
+                json_extract(value, '$.exerciseSnapshot'),
+                json_extract(value, '$.slotSnapshot'),
+                json_extract(value, '$.recommendationSnapshot')
+         FROM json_each(?)`,
+      )
+      .bind(JSON.stringify(sessionExercises)),
+    db
+      .prepare(
+        `INSERT INTO set_log
+         (id, sessionExerciseId, kind, orderIndex, status,
+          recommendedWeightGrams, recommendedRep, targetRpe, restSeconds)
+         SELECT json_extract(value, '$.id'),
+                json_extract(value, '$.sessionExerciseId'), 'work',
+                json_extract(value, '$.orderIndex'), 'pending',
+                json_extract(value, '$.recommendedWeightGrams'),
+                json_extract(value, '$.recommendedRep'),
+                json_extract(value, '$.targetRpe'),
+                json_extract(value, '$.restSeconds')
+         FROM json_each(?)`,
+      )
+      .bind(JSON.stringify(sets)),
+  );
+  try {
+    await db.batch(statements);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (message.includes("UNIQUE constraint failed")) {
+      conflict("The workout could not be started twice");
+    }
+    throw error;
+  }
+  return { sessionId };
+}
+
+function refreshExerciseStatusStatement(
+  db: D1Database,
+  sessionExerciseId: string,
+  setId: string,
+  operationId: string,
+) {
+  return db
+    .prepare(
+      `UPDATE session_exercise SET status = CASE
+         WHEN EXISTS (SELECT 1 FROM set_log
+                      WHERE sessionExerciseId = session_exercise.id
+                        AND status = 'pending') THEN 'in-progress'
+         WHEN EXISTS (SELECT 1 FROM set_log
+                      WHERE sessionExerciseId = session_exercise.id
+                        AND status = 'completed') THEN 'completed'
+         ELSE 'skipped' END
+       WHERE id = ? AND EXISTS (
+         SELECT 1 FROM set_log sl
+         JOIN workout_session ws ON ws.id = (
+           SELECT sessionId FROM session_exercise WHERE id = ?
+         )
+         WHERE sl.id = ? AND sl.operationId = ?
+           AND ws.operationId = ?
+       )`,
+    )
+    .bind(
+      sessionExerciseId,
+      sessionExerciseId,
+      setId,
+      operationId,
+      operationId,
+    );
+}
+
+export async function recordSetForOwner(
+  db: D1Database,
+  ownerId: string,
+  data: RecordSetInput,
+) {
+  const row = await first<
+    SetRow & {
+      sessionId: string;
+      sessionStatus: SessionStatus;
+      sessionRevision: number;
+      exerciseSnapshot: string;
+    }
+  >(
+    db,
+    `SELECT sl.*, se.sessionId, ws.status AS sessionStatus,
+            ws.revision AS sessionRevision,
+            se.exerciseSnapshot
+     FROM set_log sl
+     JOIN session_exercise se ON se.id = sl.sessionExerciseId
+     JOIN workout_session ws ON ws.id = se.sessionId
+     WHERE sl.id = ? AND se.sessionId = ? AND ws.ownerId = ?`,
+    data.setId,
+    data.sessionId,
+    ownerId,
+  );
+  if (!row) notFound("Set not found");
+  if (row.sessionStatus !== "in-progress") {
+    conflict("The workout must be in progress");
+  }
+
+  const now = Date.now();
+  if (data.action === "undo") {
+    if (row.status === "pending") badRequest("The set is already pending");
+    const operationId = crypto.randomUUID();
+    const results = await db.batch([
+      db
+        .prepare(
+          `UPDATE workout_session SET restEndsAt = CASE
+             WHEN restEndsAt = ? THEN NULL ELSE restEndsAt END,
+           revision = revision + 1, operationId = ?
+           WHERE id = ? AND ownerId = ? AND status = 'in-progress'
+             AND revision = ? AND EXISTS (
+               SELECT 1 FROM set_log sl
+               JOIN session_exercise se ON se.id = sl.sessionExerciseId
+               WHERE sl.id = ? AND sl.status <> 'pending'
+                 AND se.sessionId = workout_session.id
+             )`,
+        )
+        .bind(
+          row.restEndsAt,
+          operationId,
+          row.sessionId,
+          ownerId,
+          row.sessionRevision,
+          row.id,
+        ),
+      db
+        .prepare(
+          `UPDATE set_log SET status = 'pending', actualWeightGrams = NULL,
+           actualRep = NULL, leftRep = NULL, rightRep = NULL, rpe = NULL,
+           restEndsAt = NULL, completedAt = NULL, skipReason = NULL,
+           skipNote = NULL, operationId = ?
+           WHERE id = ? AND status <> 'pending' AND EXISTS (
+             SELECT 1 FROM workout_session
+             WHERE id = ? AND operationId = ?
+           )`,
+        )
+        .bind(operationId, row.id, row.sessionId, operationId),
+      refreshExerciseStatusStatement(
+        db,
+        row.sessionExerciseId,
+        row.id,
+        operationId,
+      ),
+    ]);
+    if (!results[0]?.meta.changes) conflict("The workout status has changed");
+    return { restEndsAt: null };
+  }
+
+  if (row.status !== "pending") conflict("The set is already recorded");
+  if (data.action === "skip") {
+    if (!data.skipReason) badRequest("A skip reason is required");
+    if (data.skipReason === "other" && !data.skipNote) {
+      badRequest("A note is required for the other skip reason");
+    }
+    const operationId = crypto.randomUUID();
+    const results = await db.batch([
+      db
+        .prepare(
+          `UPDATE workout_session SET revision = revision + 1, operationId = ?
+           WHERE id = ? AND ownerId = ? AND status = 'in-progress'
+             AND revision = ? AND EXISTS (
+               SELECT 1 FROM set_log sl
+               JOIN session_exercise se ON se.id = sl.sessionExerciseId
+               WHERE sl.id = ? AND sl.status = 'pending'
+                 AND se.sessionId = workout_session.id
+             )`,
+        )
+        .bind(operationId, row.sessionId, ownerId, row.sessionRevision, row.id),
+      db
+        .prepare(
+          `UPDATE set_log SET status = 'skipped', completedAt = ?,
+           skipReason = ?, skipNote = ?, operationId = ?
+           WHERE id = ? AND status = 'pending' AND EXISTS (
+             SELECT 1 FROM workout_session
+             WHERE id = ? AND operationId = ?
+           )`,
+        )
+        .bind(
+          now,
+          data.skipReason,
+          data.skipNote ?? null,
+          operationId,
+          row.id,
+          row.sessionId,
+          operationId,
+        ),
+      refreshExerciseStatusStatement(
+        db,
+        row.sessionExerciseId,
+        row.id,
+        operationId,
+      ),
+    ]);
+    if (!results[0]?.meta.changes) {
+      conflict("The set or workout status has changed");
+    }
+    return { restEndsAt: null };
+  }
+
+  const exercise = parseSnapshot<SelectionSnapshot["exercise"]>(
+    row.exerciseSnapshot,
+  );
+  const weightGrams =
+    data.weightKg === null || data.weightKg === undefined
+      ? row.recommendedWeightGrams
+      : kgToGrams(data.weightKg);
+  if (
+    weightGrams === null ||
+    weightGrams < 0 ||
+    weightGrams % exercise.minIncrementGrams !== 0
+  ) {
+    badRequest("Weight must match the exercise increment");
+  }
+  if (row.kind === "work" && data.rpe == null) {
+    badRequest("RPE is required for a work set");
+  }
+  const unilateral = exercise.weightMode === "unilateral";
+  const rep = data.rep ?? row.recommendedRep;
+  const leftRep = data.leftRep ?? row.recommendedRep;
+  const rightRep = data.rightRep ?? row.recommendedRep;
+  if (
+    unilateral
+      ? !Number.isInteger(leftRep) ||
+        Number(leftRep) < 0 ||
+        !Number.isInteger(rightRep) ||
+        Number(rightRep) < 0
+      : !Number.isInteger(rep) || Number(rep) < 0
+  ) {
+    badRequest("REP must be a non-negative integer");
+  }
+  const restEndsAt =
+    row.kind === "work" && row.restSeconds > 0
+      ? now + row.restSeconds * 1000
+      : null;
+  const operationId = crypto.randomUUID();
+  const results = await db.batch([
+    db
+      .prepare(
+        `UPDATE workout_session SET restEndsAt = ?,
+         revision = revision + 1, operationId = ?
+         WHERE id = ? AND ownerId = ? AND status = 'in-progress'
+           AND revision = ? AND EXISTS (
+             SELECT 1 FROM set_log sl
+             JOIN session_exercise se ON se.id = sl.sessionExerciseId
+             WHERE sl.id = ? AND sl.status = 'pending'
+               AND se.sessionId = workout_session.id
+           )`,
+      )
+      .bind(
+        restEndsAt,
+        operationId,
+        row.sessionId,
+        ownerId,
+        row.sessionRevision,
+        row.id,
+      ),
+    db
+      .prepare(
+        `UPDATE set_log SET status = 'completed', actualWeightGrams = ?,
+         actualRep = ?, leftRep = ?, rightRep = ?, rpe = ?, restEndsAt = ?,
+         completedAt = ?, skipReason = NULL, skipNote = NULL, operationId = ?
+         WHERE id = ? AND status = 'pending' AND EXISTS (
+           SELECT 1 FROM workout_session
+           WHERE id = ? AND operationId = ?
+         )`,
+      )
+      .bind(
+        weightGrams,
+        unilateral ? null : rep,
+        unilateral ? leftRep : null,
+        unilateral ? rightRep : null,
+        row.kind === "work" ? data.rpe : null,
+        restEndsAt,
+        now,
+        operationId,
+        row.id,
+        row.sessionId,
+        operationId,
+      ),
+    refreshExerciseStatusStatement(
+      db,
+      row.sessionExerciseId,
+      row.id,
+      operationId,
+    ),
+  ]);
+  if (!results[0]?.meta.changes) {
+    conflict("The set or workout status has changed");
+  }
+  return { restEndsAt };
+}
+
+function recalculateCycleStatement(
+  db: D1Database,
+  cycleId: string,
+  sessionId: string,
+  operationId: string,
+) {
+  return db
+    .prepare(
+      `WITH RECURSIVE
+       cycle_config AS (
+         SELECT c.id, c.programId, p.weeks
+         FROM cycle c JOIN program p ON p.id = c.programId
+         WHERE c.id = ?
+       ),
+       week_numbers(week) AS (
+         SELECT 1
+         UNION ALL
+         SELECT week + 1 FROM week_numbers, cycle_config
+         WHERE week < cycle_config.weeks
+       ),
+       first_incomplete AS (
+         SELECT MIN(week_numbers.week) AS week
+         FROM week_numbers, cycle_config
+         WHERE EXISTS (
+           SELECT 1 FROM program_day pd
+           WHERE pd.programId = cycle_config.programId
+             AND NOT EXISTS (
+               SELECT 1 FROM workout_session ws
+               WHERE ws.cycleId = cycle_config.id
+                 AND ws.week = week_numbers.week
+                 AND ws.dayId = pd.id
+                 AND ws.status IN ('completed', 'partially-completed')
+             )
+         )
+       )
+       UPDATE cycle SET
+         currentWeek = COALESCE(
+           (SELECT week FROM first_incomplete),
+           (SELECT weeks FROM cycle_config)
+         ),
+         status = CASE
+           WHEN (SELECT week FROM first_incomplete) IS NULL
+           THEN 'completed' ELSE 'active' END
+       WHERE id = ? AND EXISTS (
+         SELECT 1 FROM workout_session
+         WHERE id = ? AND operationId = ?
+       )`,
+    )
+    .bind(cycleId, cycleId, sessionId, operationId);
+}
+
+export async function updateWorkoutForOwner(
+  db: D1Database,
+  ownerId: string,
+  data: UpdateWorkoutInput,
+) {
+  const session = await ownedSession(db, ownerId, data.sessionId);
+  const now = Date.now();
+
+  if (data.action === "adjust-rest" || data.action === "end-rest") {
+    if (session.status !== "in-progress")
+      conflict("Workout is not in progress");
+    if (data.action === "adjust-rest" && session.restEndsAt === null) {
+      conflict("No REST timer is active");
+    }
+    const restEndsAt =
+      data.action === "end-rest"
+        ? null
+        : Math.max(
+            now,
+            Math.max(now, session.restEndsAt ?? now) +
+              (data.restDeltaSeconds ?? 0) * 1000,
+          );
+    const nextRevision = session.revision + 1;
+    const operationId = crypto.randomUUID();
+    const statements = [
+      db
+        .prepare(
+          `UPDATE workout_session SET restEndsAt = ?, revision = ?,
+           operationId = ?
+           WHERE id = ? AND ownerId = ? AND status = 'in-progress'
+             AND revision = ?`,
+        )
+        .bind(
+          restEndsAt,
+          nextRevision,
+          operationId,
+          session.id,
+          ownerId,
+          session.revision,
+        ),
+    ];
+    if (data.action === "adjust-rest" && session.restEndsAt !== null) {
+      statements.push(
+        db
+          .prepare(
+            `UPDATE set_log SET restEndsAt = ?
+             WHERE restEndsAt = ? AND sessionExerciseId IN
+               (SELECT se.id FROM session_exercise se
+                JOIN workout_session ws ON ws.id = se.sessionId
+                WHERE se.sessionId = ? AND ws.status = 'in-progress'
+                  AND ws.operationId = ?)`,
+          )
+          .bind(restEndsAt, session.restEndsAt, session.id, operationId),
+      );
+    }
+    const results = await db.batch(statements);
+    if (!results[0]?.meta.changes) conflict("Workout status has changed");
+    return { status: session.status, restEndsAt };
+  }
+
+  if (data.action === "pause" || data.action === "resume") {
+    const expected = data.action === "pause" ? "in-progress" : "paused";
+    const next = data.action === "pause" ? "paused" : "in-progress";
+    if (session.status !== expected) conflict("Workout status has changed");
+    const result = await db
+      .prepare(
+        `UPDATE workout_session SET status = ?, restEndsAt = NULL,
+         revision = revision + 1, operationId = ?
+         WHERE id = ? AND ownerId = ? AND status = ? AND revision = ?`,
+      )
+      .bind(
+        next,
+        crypto.randomUUID(),
+        session.id,
+        ownerId,
+        expected,
+        session.revision,
+      )
+      .run();
+    if (!result.meta.changes) conflict("Workout status has changed");
+    return { status: next, restEndsAt: null };
+  }
+
+  if (data.action === "cancel") {
+    if (session.status === "cancelled")
+      badRequest("Workout is already cancelled");
+    if (!data.note) badRequest("A cancellation reason is required");
+    const otherActiveCycle = await first<{ id: string }>(
+      db,
+      `SELECT id FROM cycle
+       WHERE ownerId = ? AND status = 'active' AND id <> ? LIMIT 1`,
+      ownerId,
+      session.cycleId,
+    );
+    if (otherActiveCycle) {
+      conflict("An older cycle cannot be cancelled while another is active");
+    }
+    const nextRevision = session.revision + 1;
+    const operationId = crypto.randomUUID();
+    let results: D1Result[];
+    try {
+      results = await db.batch([
+        db
+          .prepare(
+            `UPDATE workout_session SET status = 'cancelled', restEndsAt = NULL,
+             revision = ?, operationId = ?
+             WHERE id = ? AND ownerId = ? AND status = ?
+               AND revision = ?`,
+          )
+          .bind(
+            nextRevision,
+            operationId,
+            session.id,
+            ownerId,
+            session.status,
+            session.revision,
+          ),
+        db
+          .prepare(
+            `INSERT INTO tombstone
+             (sessionId, previousStatus, cancelledAt, cancelReason, restoredAt)
+             SELECT ?, ?, ?, ?, NULL
+             WHERE EXISTS (
+               SELECT 1 FROM workout_session
+               WHERE id = ? AND ownerId = ? AND status = 'cancelled'
+                 AND operationId = ?
+             )
+             ON CONFLICT(sessionId) DO UPDATE SET
+               previousStatus = excluded.previousStatus,
+               cancelledAt = excluded.cancelledAt,
+               cancelReason = excluded.cancelReason,
+               restoredAt = NULL`,
+          )
+          .bind(
+            session.id,
+            session.status,
+            now,
+            data.note,
+            session.id,
+            ownerId,
+            operationId,
+          ),
+        recalculateCycleStatement(db, session.cycleId, session.id, operationId),
+      ]);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.includes("UNIQUE constraint failed")) {
+        conflict("The workout cannot be cancelled after a new cycle started");
+      }
+      throw error;
+    }
+    if (!results[0]?.meta.changes) conflict("Workout status has changed");
+    return { status: "cancelled", restEndsAt: null };
+  }
+
+  if (data.action === "restore") {
+    if (session.status !== "cancelled") badRequest("Workout is not cancelled");
+    const tombstone = await first<{ previousStatus: SessionStatus }>(
+      db,
+      "SELECT previousStatus FROM tombstone WHERE sessionId = ?",
+      session.id,
+    );
+    if (!tombstone) badRequest("Cancellation record is missing");
+    const nextRevision = session.revision + 1;
+    const operationId = crypto.randomUUID();
+    try {
+      const results = await db.batch([
+        db
+          .prepare(
+            `UPDATE workout_session SET status = ?, revision = ?,
+             operationId = ?
+             WHERE id = ? AND ownerId = ? AND status = 'cancelled'
+               AND revision = ?`,
+          )
+          .bind(
+            tombstone.previousStatus,
+            nextRevision,
+            operationId,
+            session.id,
+            ownerId,
+            session.revision,
+          ),
+        db
+          .prepare(
+            `UPDATE tombstone SET restoredAt = ? WHERE sessionId = ?
+             AND EXISTS (
+               SELECT 1 FROM workout_session
+               WHERE id = ? AND ownerId = ? AND status = ?
+                 AND operationId = ?
+             )`,
+          )
+          .bind(
+            now,
+            session.id,
+            session.id,
+            ownerId,
+            tombstone.previousStatus,
+            operationId,
+          ),
+        recalculateCycleStatement(db, session.cycleId, session.id, operationId),
+      ]);
+      if (!results[0]?.meta.changes) conflict("Workout status has changed");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.includes("UNIQUE constraint failed")) {
+        conflict(
+          "The workout cannot be restored after a replacement was started",
+        );
+      }
+      throw error;
+    }
+    return { status: tombstone.previousStatus, restEndsAt: null };
+  }
+
+  if (session.status !== "in-progress") conflict("Workout is not in progress");
+  const sets = await all<{ status: SetStatus }>(
+    db,
+    `SELECT sl.status FROM set_log sl
+     JOIN session_exercise se ON se.id = sl.sessionExerciseId
+     WHERE se.sessionId = ?`,
+    session.id,
+  );
+  if (
+    data.action === "complete" &&
+    !isWorkoutComplete(sets.map((set) => set.status))
+  ) {
+    badRequest("Every prescribed set must be completed or skipped");
+  }
+  if (data.action === "partial" && !data.reason) {
+    badRequest("A reason is required for partial completion");
+  }
+  const status =
+    data.action === "partial" ? "partially-completed" : "completed";
+  const nextRevision = session.revision + 1;
+  const operationId = crypto.randomUUID();
+  const statements = [
+    db
+      .prepare(
+        `UPDATE workout_session SET status = ?, endedAt = ?, restEndsAt = NULL,
+         revision = ?, operationId = ?
+         WHERE id = ? AND ownerId = ? AND status = 'in-progress'
+           AND revision = ?
+           AND (? = 'partially-completed' OR NOT EXISTS (
+             SELECT 1 FROM set_log sl
+             JOIN session_exercise se ON se.id = sl.sessionExerciseId
+             WHERE se.sessionId = workout_session.id AND sl.status = 'pending'
+           ))`,
+      )
+      .bind(
+        status,
+        now,
+        nextRevision,
+        operationId,
+        session.id,
+        ownerId,
+        session.revision,
+        status,
+      ),
+  ];
+  if (data.action === "partial") {
+    statements.push(
+      db
+        .prepare(
+          `UPDATE set_log SET status = 'skipped', completedAt = ?, skipReason = ?,
+           skipNote = ? WHERE status = 'pending' AND sessionExerciseId IN
+           (SELECT se.id FROM session_exercise se
+            JOIN workout_session ws ON ws.id = se.sessionId
+            WHERE se.sessionId = ? AND ws.status = 'partially-completed'
+              AND ws.operationId = ?)`,
+        )
+        .bind(now, data.reason, data.note ?? null, session.id, operationId),
+      db
+        .prepare(
+          `UPDATE session_exercise SET status = CASE
+             WHEN EXISTS (SELECT 1 FROM set_log
+                          WHERE sessionExerciseId = session_exercise.id
+                            AND status = 'completed')
+             THEN 'completed' ELSE 'skipped' END
+           WHERE sessionId = ? AND EXISTS (
+             SELECT 1 FROM workout_session
+             WHERE id = ? AND status = 'partially-completed'
+               AND operationId = ?
+           )`,
+        )
+        .bind(session.id, session.id, operationId),
+    );
+  }
+  statements.push(
+    db
+      .prepare(
+        `INSERT INTO session_review (sessionId, quickReview, note)
+         SELECT ?, ?, ? WHERE EXISTS (
+           SELECT 1 FROM workout_session
+           WHERE id = ? AND status = ? AND operationId = ?
+         )
+         ON CONFLICT(sessionId) DO UPDATE SET
+           quickReview = excluded.quickReview, note = excluded.note`,
+      )
+      .bind(
+        session.id,
+        data.quickReview ?? null,
+        data.note ?? null,
+        session.id,
+        status,
+        operationId,
+      ),
+    recalculateCycleStatement(db, session.cycleId, session.id, operationId),
+  );
+  const results = await db.batch(statements);
+  if (!results[0]?.meta.changes) {
+    conflict("The workout or set status has changed");
+  }
+  return { status, restEndsAt: null };
+}
+
+export const getWorkoutDashboard = createServerFn({ method: "GET" })
+  .middleware([ownerMiddleware])
+  .validator(workoutDashboardInputSchema)
+  .handler(async ({ context }) => {
+    const db = await runtimeDb();
+    return getWorkoutDashboardForOwner(db, context.ownerId);
+  });
+
+export const startWorkout = createServerFn({ method: "POST" })
+  .middleware([ownerMiddleware])
+  .validator(startWorkoutInputSchema)
+  .handler(async ({ data, context }) => {
+    const db = await runtimeDb();
+    return startWorkoutForOwner(db, context.ownerId, data);
+  });
+
+export const recordSet = createServerFn({ method: "POST" })
+  .middleware([ownerMiddleware])
+  .validator(recordSetInputSchema)
+  .handler(async ({ data, context }) => {
+    const db = await runtimeDb();
+    return recordSetForOwner(db, context.ownerId, data);
+  });
+
+export const updateWorkout = createServerFn({ method: "POST" })
+  .middleware([ownerMiddleware])
+  .validator(updateWorkoutInputSchema)
+  .handler(async ({ data, context }) => {
+    const db = await runtimeDb();
+    return updateWorkoutForOwner(db, context.ownerId, data);
+  });
