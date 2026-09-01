@@ -1,8 +1,17 @@
 import { Button } from "@heroui/react";
 import { IconPlayerPlay } from "@tabler/icons-react";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
+import { getSession } from "#/server/auth-functions";
 
-export const Route = createFileRoute("/")({ component: Today });
+export const Route = createFileRoute("/")({
+  beforeLoad: async () => {
+    const session = await getSession();
+    if (!session)
+      throw redirect({ to: "/login", search: { error: undefined } });
+    return session;
+  },
+  component: Today,
+});
 
 function Today() {
   return (
@@ -16,7 +25,7 @@ function Today() {
         <p className="text-sm text-[var(--muted)]">次のトレーニング</p>
         <p className="mt-2 text-xl font-medium">サイクルを設定してください</p>
         <p className="mt-2 text-sm leading-6 text-[var(--muted)]">
-          認証とデータ接続はM2以降で追加します。
+          認証とデータ接続が完了しました。サイクル設定はM3で追加します。
         </p>
         <Button
           isDisabled

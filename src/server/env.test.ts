@@ -3,9 +3,11 @@ import { serverEnvSchema } from "./env";
 
 const validEnv = {
   BETTER_AUTH_SECRET: "a-secure-test-value-with-32-characters",
+  BETTER_AUTH_URL: "http://localhost:3000",
   GITHUB_CLIENT_ID: "test-client-id",
   GITHUB_CLIENT_SECRET: "test-client-secret",
   GITHUB_ALLOWED_USER_ID: "12345678",
+  SENTRY_DSN: "",
 };
 
 describe("serverEnvSchema", () => {

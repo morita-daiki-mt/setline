@@ -6,7 +6,7 @@ Setlineは、筋力トレーニングの目標提示、セット記録、休憩�
 
 ## Status
 
-現在は設計とM1のプロジェクト基盤まで完了しています。MVPの仕様、アーキテクチャ、UI方針、実装順を以下の文書で管理しています。
+M2のD1と認証はlocal実装、remote migration、Cloudflare deploy、GitHub OAuthの本番login確認まで完了しています。MVPの仕様、アーキテクチャ、UI方針、実装順を以下の文書で管理しています。
 
 - [プロダクト仕様](docs/PRODUCT.md)
 - [技術設計](docs/TECHNICAL.md)

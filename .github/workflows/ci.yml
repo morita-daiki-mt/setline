@@ -47,5 +47,8 @@ jobs:
       - name: Install Chromium
         run: pnpm exec playwright install --with-deps chromium
 
+      - name: Set up browser test environment
+        run: cp .dev.vars.test.example .dev.vars
+
       - name: Run browser tests
         run: pnpm test:e2e
