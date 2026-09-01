@@ -17,6 +17,7 @@ GUIDEの執筆と推敲では、次の文章Skillを併用します。
 
 ## Guides
 
+- [M3: 種目、プログラム、サイクル](M3_PROGRAMS_AND_CYCLES.md)
 
 ## 命名規則
 

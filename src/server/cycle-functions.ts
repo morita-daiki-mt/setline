@@ -1,0 +1,895 @@
+import { createServerFn } from "@tanstack/react-start";
+import {
+  createSelectionSnapshot,
+  createTargetSnapshot,
+  type ExerciseSnapshot,
+  inheritCycleSelection,
+  type RuleSnapshot,
+  type SlotSnapshot,
+  validateTarget,
+} from "#/domain/cycles";
+import { ownerMiddleware } from "./authorization";
+import {
+  type ConfirmCycleInput,
+  type CreateProgramInput,
+  confirmCycleInputSchema,
+  createCycleDraftInputSchema,
+  createProgramInputSchema,
+  kgToGrams,
+  type ManageExerciseInput,
+  type ManageIntensityRuleInput,
+  manageExerciseInputSchema,
+  manageIntensityRuleInputSchema,
+} from "./cycle-input";
+
+type ExerciseRow = {
+  id: string;
+  name: string;
+  weightMode: ExerciseSnapshot["weightMode"];
+  unit: "kg";
+  minIncrementGrams: number;
+  note: string | null;
+  referenceUrl: string | null;
+};
+
+type ProgramRow = {
+  id: string;
+  name: string;
+  weeks: number;
+  dayCount: number;
+  status: string;
+};
+
+type DayRow = {
+  id: string;
+  orderIndex: number;
+  name: string;
+};
+
+type SlotRow = {
+  id: string;
+  orderIndex: number;
+  name: string;
+  setCount: number;
+  repMin: number;
+  repMax: number;
+  targetRpe: number | null;
+  restMinSeconds: number;
+  restMaxSeconds: number;
+  ruleId: string | null;
+  ruleName: string | null;
+  ruleWeekStart: number | null;
+  ruleWeekEnd: number | null;
+  ruleInputKind: string | null;
+  ruleExcludeFromProgression: number | null;
+  ruleDefinition: string | null;
+};
+
+type OptionRow = {
+  id: string;
+  orderIndex: number;
+  exerciseId: string;
+  exerciseName: string;
+  weightMode: ExerciseSnapshot["weightMode"];
+  unit: "kg";
+  minIncrementGrams: number;
+  note: string | null;
+  referenceUrl: string | null;
+};
+
+type PreviousSelectionRow = {
+  slotId: string;
+  exerciseId: string;
+  weightGrams: number | null;
+  rep: number | null;
+  targetRpe: number | null;
+};
+
+type LoadedRule = RuleSnapshot | null;
+
+type LoadedSlot = SlotSnapshot & {
+  dayId: string;
+  dayName: string;
+  dayOrderIndex: number;
+  ruleId: string | null;
+  rule: LoadedRule;
+  options: ExerciseSnapshot[];
+};
+
+type LoadedProgram = ProgramRow & {
+  days: Array<{
+    id: string;
+    orderIndex: number;
+    name: string;
+    slots: LoadedSlot[];
+  }>;
+};
+
+type ExerciseView = ExerciseSnapshot & { minIncrementKg: number };
+
+type CycleDraft = {
+  exercises: ExerciseView[];
+  programs: Array<
+    Pick<ProgramRow, "id" | "name" | "weeks" | "dayCount" | "status">
+  >;
+  selectedProgramId: string | null;
+  previousCycleId: string | null;
+  program: {
+    id: string;
+    name: string;
+    weeks: number;
+    days: Array<{
+      id: string;
+      orderIndex: number;
+      name: string;
+      slots: Array<{
+        id: string;
+        orderIndex: number;
+        name: string;
+        setCount: number;
+        repMin: number;
+        repMax: number;
+        targetRpe: number | null;
+        restMinSeconds: number;
+        restMaxSeconds: number;
+        rule: LoadedRule;
+        options: ExerciseView[];
+        selectedExerciseId: string | null;
+        inherited: boolean;
+        target: {
+          weightKg: number;
+          rep: number;
+          targetRpe: number | null;
+        };
+      }>;
+    }>;
+  } | null;
+};
+
+async function runtimeDb() {
+  const { getRuntimeEnv } = await import("./runtime-env");
+  return getRuntimeEnv().DB;
+}
+
+function badRequest(message: string): never {
+  throw new Response(message, { status: 400 });
+}
+
+function notFound(message: string): never {
+  throw new Response(message, { status: 404 });
+}
+
+async function all<T>(db: D1Database, query: string, ...params: unknown[]) {
+  const result = await db
+    .prepare(query)
+    .bind(...params)
+    .all<T>();
+  return result.results;
+}
+
+async function first<T>(db: D1Database, query: string, ...params: unknown[]) {
+  return db
+    .prepare(query)
+    .bind(...params)
+    .first<T>();
+}
+
+async function findCycleByMutationId(
+  db: D1Database,
+  ownerId: string,
+  clientMutationId: string,
+) {
+  return first<{ id: string; previousCycleId: string | null }>(
+    db,
+    `SELECT id, previousCycleId
+     FROM cycle WHERE ownerId = ? AND clientMutationId = ?`,
+    ownerId,
+    clientMutationId,
+  );
+}
+
+export async function ensureOwnedExercises(
+  db: D1Database,
+  ownerId: string,
+  exerciseIds: string[],
+) {
+  const uniqueExerciseIds = [...new Set(exerciseIds)];
+  const ownedIds = new Set<string>();
+  for (let offset = 0; offset < uniqueExerciseIds.length; offset += 99) {
+    const ids = uniqueExerciseIds.slice(offset, offset + 99);
+    const rows = await all<{ id: string }>(
+      db,
+      `SELECT id FROM exercise WHERE ownerId = ? AND id IN (${ids
+        .map(() => "?")
+        .join(", ")})`,
+      ownerId,
+      ...ids,
+    );
+    rows.forEach((row) => {
+      ownedIds.add(row.id);
+    });
+  }
+  if (ownedIds.size !== uniqueExerciseIds.length) {
+    badRequest("Every slot option must belong to the current owner");
+  }
+}
+
+function exerciseSnapshot(row: {
+  id: string;
+  name: string;
+  weightMode: ExerciseSnapshot["weightMode"];
+  unit: "kg";
+  minIncrementGrams: number;
+  note: string | null;
+  referenceUrl: string | null;
+}): ExerciseSnapshot {
+  return {
+    id: row.id,
+    name: row.name,
+    weightMode: row.weightMode,
+    unit: row.unit,
+    minIncrementGrams: row.minIncrementGrams,
+    note: row.note,
+    referenceUrl: row.referenceUrl,
+  };
+}
+
+function slotSnapshot(row: SlotRow): SlotSnapshot {
+  return {
+    id: row.id,
+    name: row.name,
+    orderIndex: row.orderIndex,
+    setCount: row.setCount,
+    repMin: row.repMin,
+    repMax: row.repMax,
+    targetRpe: row.targetRpe,
+    restMinSeconds: row.restMinSeconds,
+    restMaxSeconds: row.restMaxSeconds,
+  };
+}
+
+async function readExercises(db: D1Database, ownerId: string) {
+  const rows = await all<ExerciseRow>(
+    db,
+    `SELECT id, name, weightMode, unit, minIncrementGrams, note, referenceUrl
+     FROM exercise WHERE ownerId = ? ORDER BY name COLLATE NOCASE, id`,
+    ownerId,
+  );
+  return rows.map((row) => ({
+    ...exerciseSnapshot(row),
+    minIncrementKg: row.minIncrementGrams / 1000,
+  }));
+}
+
+async function readProgram(
+  db: D1Database,
+  ownerId: string,
+  programId: string,
+): Promise<LoadedProgram | null> {
+  const program = await first<ProgramRow>(
+    db,
+    `SELECT id, name, weeks, dayCount, status
+     FROM program WHERE id = ? AND ownerId = ?`,
+    programId,
+    ownerId,
+  );
+  if (!program) return null;
+
+  const days = await all<DayRow>(
+    db,
+    `SELECT pd.id, pd.orderIndex, pd.name
+     FROM program_day pd
+     JOIN program p ON p.id = pd.programId
+     WHERE pd.programId = ? AND p.ownerId = ?
+     ORDER BY pd.orderIndex`,
+    programId,
+    ownerId,
+  );
+  const loadedDays = [];
+  for (const day of days) {
+    const slots = await all<SlotRow>(
+      db,
+      `SELECT ps.id, ps.orderIndex, ps.name, ps.setCount,
+              ps.repMin, ps.repMax, ps.targetRpe,
+              ps.restMinSeconds, ps.restMaxSeconds, ps.ruleId,
+              ir.name AS ruleName, ir.weekStart AS ruleWeekStart,
+              ir.weekEnd AS ruleWeekEnd, ir.inputKind AS ruleInputKind,
+              ir.excludeFromProgression AS ruleExcludeFromProgression,
+              ir.definition AS ruleDefinition
+       FROM exercise_slot ps
+       JOIN program_day pd ON pd.id = ps.dayId
+       JOIN program p ON p.id = pd.programId
+       LEFT JOIN intensity_rule ir
+         ON ir.id = ps.ruleId AND ir.ownerId = p.ownerId
+       WHERE ps.dayId = ? AND p.ownerId = ?
+       ORDER BY ps.orderIndex`,
+      day.id,
+      ownerId,
+    );
+    const loadedSlots = [];
+    for (const slot of slots) {
+      const options = await all<OptionRow>(
+        db,
+        `SELECT so.id, so.orderIndex, e.id AS exerciseId, e.name AS exerciseName,
+                e.weightMode, e.unit, e.minIncrementGrams,
+                e.note, e.referenceUrl
+         FROM slot_option so
+         JOIN exercise_slot ps ON ps.id = so.slotId
+         JOIN program_day pd ON pd.id = ps.dayId
+         JOIN program p ON p.id = pd.programId
+         JOIN exercise e ON e.id = so.exerciseId AND e.ownerId = p.ownerId
+         WHERE so.slotId = ? AND p.ownerId = ?
+         ORDER BY so.orderIndex`,
+        slot.id,
+        ownerId,
+      );
+      loadedSlots.push({
+        ...slotSnapshot(slot),
+        dayId: day.id,
+        dayName: day.name,
+        dayOrderIndex: day.orderIndex,
+        ruleId: slot.ruleId,
+        rule:
+          slot.ruleId &&
+          slot.ruleName &&
+          slot.ruleWeekStart !== null &&
+          slot.ruleWeekEnd !== null &&
+          slot.ruleInputKind &&
+          slot.ruleExcludeFromProgression !== null &&
+          slot.ruleDefinition !== null
+            ? {
+                id: slot.ruleId,
+                name: slot.ruleName,
+                weekStart: slot.ruleWeekStart,
+                weekEnd: slot.ruleWeekEnd,
+                inputKind: slot.ruleInputKind,
+                excludeFromProgression: Boolean(
+                  slot.ruleExcludeFromProgression,
+                ),
+                definition: slot.ruleDefinition,
+              }
+            : null,
+        options: options.map((option) =>
+          exerciseSnapshot({
+            id: option.exerciseId,
+            name: option.exerciseName,
+            weightMode: option.weightMode,
+            unit: option.unit,
+            minIncrementGrams: option.minIncrementGrams,
+            note: option.note,
+            referenceUrl: option.referenceUrl,
+          }),
+        ),
+      });
+    }
+    loadedDays.push({
+      id: day.id,
+      orderIndex: day.orderIndex,
+      name: day.name,
+      slots: loadedSlots,
+    });
+  }
+  return { ...program, days: loadedDays };
+}
+
+async function latestCycle(db: D1Database, ownerId: string) {
+  return first<{ id: string }>(
+    db,
+    `SELECT id FROM cycle WHERE ownerId = ?
+     ORDER BY createdAt DESC, id DESC LIMIT 1`,
+    ownerId,
+  );
+}
+
+async function activeCycle(db: D1Database, ownerId: string) {
+  return first<{ id: string }>(
+    db,
+    `SELECT id FROM cycle
+     WHERE ownerId = ? AND status = 'active'
+     LIMIT 1`,
+    ownerId,
+  );
+}
+
+async function previousSelections(
+  db: D1Database,
+  ownerId: string,
+  cycleId: string,
+) {
+  return all<PreviousSelectionRow>(
+    db,
+    `SELECT css.slotId, css.exerciseId,
+            ct.weightGrams, ct.rep, ct.targetRpe
+     FROM cycle_slot_selection css
+     JOIN cycle c ON c.id = css.cycleId
+     LEFT JOIN cycle_target ct
+       ON ct.cycleId = css.cycleId
+      AND ct.slotId = css.slotId
+      AND ct.week = 1
+     WHERE css.cycleId = ? AND c.ownerId = ?`,
+    cycleId,
+    ownerId,
+  );
+}
+
+export async function makeCycleDraft(
+  db: D1Database,
+  ownerId: string,
+  requestedProgramId?: string,
+): Promise<CycleDraft> {
+  const [exercises, programs] = await Promise.all([
+    readExercises(db, ownerId),
+    all<ProgramRow>(
+      db,
+      `SELECT id, name, weeks, dayCount, status
+       FROM program WHERE ownerId = ?
+       ORDER BY createdAt DESC, id DESC`,
+      ownerId,
+    ),
+  ]);
+  const selectedProgramId = requestedProgramId ?? programs[0]?.id ?? null;
+  const selectedProgram = selectedProgramId
+    ? await readProgram(db, ownerId, selectedProgramId)
+    : null;
+  if (requestedProgramId && !selectedProgram) notFound("Program not found");
+
+  const [active, latest] = await Promise.all([
+    activeCycle(db, ownerId),
+    latestCycle(db, ownerId),
+  ]);
+  const previous = active ?? latest;
+  const priorRows = previous
+    ? await previousSelections(db, ownerId, previous.id)
+    : [];
+  const priorBySlot = new Map(priorRows.map((row) => [row.slotId, row]));
+  const exerciseById = new Map(
+    exercises.map((exercise) => [exercise.id, exercise]),
+  );
+
+  return {
+    exercises,
+    programs,
+    selectedProgramId,
+    previousCycleId: previous?.id ?? null,
+    program: selectedProgram
+      ? {
+          id: selectedProgram.id,
+          name: selectedProgram.name,
+          weeks: selectedProgram.weeks,
+          days: selectedProgram.days.map((day) => ({
+            ...day,
+            slots: day.slots.map((slot) => {
+              const prior = priorBySlot.get(slot.id);
+              const { selectedExerciseId, inherited } = inheritCycleSelection(
+                slot.options,
+                prior?.exerciseId,
+              );
+              const selectedExercise = selectedExerciseId
+                ? exerciseById.get(selectedExerciseId)
+                : undefined;
+              return {
+                id: slot.id,
+                orderIndex: slot.orderIndex,
+                name: slot.name,
+                setCount: slot.setCount,
+                repMin: slot.repMin,
+                repMax: slot.repMax,
+                targetRpe: slot.targetRpe,
+                restMinSeconds: slot.restMinSeconds,
+                restMaxSeconds: slot.restMaxSeconds,
+                rule: slot.rule,
+                options: slot.options.map((option) => ({
+                  ...option,
+                  minIncrementKg: option.minIncrementGrams / 1000,
+                })),
+                selectedExerciseId,
+                inherited,
+                target: {
+                  weightKg:
+                    inherited &&
+                    selectedExercise &&
+                    prior?.weightGrams !== null &&
+                    prior?.weightGrams !== undefined
+                      ? prior.weightGrams / 1000
+                      : 0,
+                  rep: inherited ? (prior?.rep ?? slot.repMin) : slot.repMin,
+                  targetRpe: inherited
+                    ? (prior?.targetRpe ?? slot.targetRpe)
+                    : slot.targetRpe,
+                },
+              };
+            }),
+          })),
+        }
+      : null,
+  };
+}
+
+export const createCycleDraft = createServerFn({ method: "GET" })
+  .middleware([ownerMiddleware])
+  .validator(createCycleDraftInputSchema)
+  .handler(async ({ data, context }) => {
+    const DB = await runtimeDb();
+    return makeCycleDraft(DB, context.ownerId, data.programId);
+  });
+
+export const manageExercise = createServerFn({ method: "POST" })
+  .middleware([ownerMiddleware])
+  .validator(manageExerciseInputSchema)
+  .handler(async ({ data, context }) => {
+    const DB = await runtimeDb();
+    const now = Date.now();
+    const minIncrementGrams = kgToGrams(data.minIncrementKg);
+    if (minIncrementGrams <= 0)
+      badRequest("Minimum increment must be positive");
+
+    if (data.id) {
+      const result = await DB.prepare(
+        `UPDATE exercise
+         SET name = ?, weightMode = ?, unit = ?, minIncrementGrams = ?,
+             note = ?, referenceUrl = ?, updatedAt = ?
+         WHERE id = ? AND ownerId = ?`,
+      )
+        .bind(
+          data.name,
+          data.weightMode,
+          data.unit,
+          minIncrementGrams,
+          data.note,
+          data.referenceUrl,
+          now,
+          data.id,
+          context.ownerId,
+        )
+        .run();
+      if (!result.meta.changes) notFound("Exercise not found");
+      return { id: data.id };
+    }
+
+    const id = crypto.randomUUID();
+    await DB.prepare(
+      `INSERT INTO exercise
+       (id, ownerId, name, weightMode, unit, minIncrementGrams,
+        note, referenceUrl, createdAt, updatedAt)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+      .bind(
+        id,
+        context.ownerId,
+        data.name,
+        data.weightMode,
+        data.unit,
+        minIncrementGrams,
+        data.note,
+        data.referenceUrl,
+        now,
+        now,
+      )
+      .run();
+    return { id };
+  });
+
+export const manageIntensityRule = createServerFn({ method: "POST" })
+  .middleware([ownerMiddleware])
+  .validator(manageIntensityRuleInputSchema)
+  .handler(async ({ data, context }) => {
+    const DB = await runtimeDb();
+    const now = Date.now();
+    if (data.id) {
+      const result = await DB.prepare(
+        `UPDATE intensity_rule
+         SET name = ?, weekStart = ?, weekEnd = ?, inputKind = ?,
+             excludeFromProgression = ?, definition = ?, updatedAt = ?
+         WHERE id = ? AND ownerId = ?`,
+      )
+        .bind(
+          data.name,
+          data.weekStart,
+          data.weekEnd,
+          data.inputKind,
+          data.excludeFromProgression ? 1 : 0,
+          data.definition,
+          now,
+          data.id,
+          context.ownerId,
+        )
+        .run();
+      if (!result.meta.changes) notFound("Intensity rule not found");
+      return { id: data.id };
+    }
+
+    const id = crypto.randomUUID();
+    await DB.prepare(
+      `INSERT INTO intensity_rule
+       (id, ownerId, name, weekStart, weekEnd, inputKind,
+        excludeFromProgression, definition, createdAt, updatedAt)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+      .bind(
+        id,
+        context.ownerId,
+        data.name,
+        data.weekStart,
+        data.weekEnd,
+        data.inputKind,
+        data.excludeFromProgression ? 1 : 0,
+        data.definition,
+        now,
+        now,
+      )
+      .run();
+    return { id };
+  });
+
+export const createProgram = createServerFn({ method: "POST" })
+  .middleware([ownerMiddleware])
+  .validator(createProgramInputSchema)
+  .handler(async ({ data, context }) => {
+    const DB = await runtimeDb();
+    const exerciseIds = [
+      ...new Set(
+        data.days.flatMap((day) =>
+          day.slots.flatMap((slot) => slot.exerciseIds),
+        ),
+      ),
+    ];
+    await ensureOwnedExercises(DB, context.ownerId, exerciseIds);
+    for (const day of data.days) {
+      for (const slot of day.slots) {
+        if (
+          slot.repMin > slot.repMax ||
+          slot.restMinSeconds > slot.restMaxSeconds
+        ) {
+          badRequest("Slot ranges are invalid");
+        }
+        if (slot.ruleId) {
+          const rule = await first<{ id: string }>(
+            DB,
+            "SELECT id FROM intensity_rule WHERE id = ? AND ownerId = ?",
+            slot.ruleId,
+            context.ownerId,
+          );
+          if (!rule) badRequest("Intensity rule does not belong to the owner");
+        }
+      }
+    }
+
+    const programId = crypto.randomUUID();
+    const now = Date.now();
+    const statements = [
+      DB.prepare(
+        `INSERT INTO program
+         (id, ownerId, name, weeks, dayCount, status, createdAt, updatedAt)
+         VALUES (?, ?, ?, ?, ?, 'active', ?, ?)`,
+      ).bind(
+        programId,
+        context.ownerId,
+        data.name,
+        data.weeks,
+        data.days.length,
+        now,
+        now,
+      ),
+    ];
+    data.days.forEach((day, dayIndex) => {
+      const dayId = crypto.randomUUID();
+      statements.push(
+        DB.prepare(
+          "INSERT INTO program_day (id, programId, orderIndex, name) VALUES (?, ?, ?, ?)",
+        ).bind(dayId, programId, dayIndex, day.name),
+      );
+      day.slots.forEach((slot, slotIndex) => {
+        const slotId = crypto.randomUUID();
+        statements.push(
+          DB.prepare(
+            `INSERT INTO exercise_slot
+             (id, dayId, orderIndex, name, setCount, repMin, repMax,
+              targetRpe, restMinSeconds, restMaxSeconds, ruleId)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ).bind(
+            slotId,
+            dayId,
+            slotIndex,
+            slot.name,
+            slot.setCount,
+            slot.repMin,
+            slot.repMax,
+            slot.targetRpe,
+            slot.restMinSeconds,
+            slot.restMaxSeconds,
+            slot.ruleId,
+          ),
+        );
+        [...new Set(slot.exerciseIds)].forEach((exerciseId, optionIndex) => {
+          statements.push(
+            DB.prepare(
+              "INSERT INTO slot_option (id, slotId, exerciseId, orderIndex) VALUES (?, ?, ?, ?)",
+            ).bind(crypto.randomUUID(), slotId, exerciseId, optionIndex),
+          );
+        });
+      });
+    });
+    await DB.batch(statements);
+    return { id: programId };
+  });
+
+export async function confirmCycleForOwner(
+  DB: D1Database,
+  ownerId: string,
+  data: ConfirmCycleInput,
+) {
+  const existing = await findCycleByMutationId(
+    DB,
+    ownerId,
+    data.clientMutationId,
+  );
+  if (existing) {
+    return {
+      cycleId: existing.id,
+      previousCycleId: existing.previousCycleId,
+    };
+  }
+
+  const loadedProgram = await readProgram(DB, ownerId, data.programId);
+  if (!loadedProgram) notFound("Program not found");
+
+  const slots = loadedProgram.days.flatMap((day) => day.slots);
+  if (slots.some((slot) => slot.ruleId && !slot.rule)) {
+    badRequest("Intensity rule does not belong to the current owner");
+  }
+  const bySlot = new Map(
+    data.selections.map((selection) => [selection.slotId, selection]),
+  );
+  if (bySlot.size !== data.selections.length || bySlot.size !== slots.length) {
+    badRequest("Every program slot must have exactly one selection");
+  }
+
+  const now = Date.now();
+  const [latest, active] = await Promise.all([
+    latestCycle(DB, ownerId),
+    activeCycle(DB, ownerId),
+  ]);
+  const previous = active ?? latest;
+  const cycleId = crypto.randomUUID();
+  const statements = active
+    ? [
+        DB.prepare(
+          `UPDATE cycle
+           SET status = 'completed'
+           WHERE id = ? AND ownerId = ? AND status = 'active'`,
+        ).bind(active.id, ownerId),
+      ]
+    : [];
+  statements.push(
+    DB.prepare(
+      `INSERT INTO cycle
+       (id, ownerId, programId, clientMutationId, previousCycleId, startDate,
+        currentWeek, status, createdAt)
+       VALUES (?, ?, ?, ?, ?, ?, 1, 'active', ?)`,
+    ).bind(
+      cycleId,
+      ownerId,
+      loadedProgram.id,
+      data.clientMutationId,
+      previous?.id ?? null,
+      data.startDate,
+      now,
+    ),
+  );
+
+  for (const day of loadedProgram.days) {
+    for (const slot of day.slots) {
+      const selection = bySlot.get(slot.id);
+      if (!selection) badRequest("Every program slot must have a selection");
+      const exercise = slot.options.find(
+        (option) => option.id === selection.exerciseId,
+      );
+      if (!exercise) badRequest("Selected exercise is not a slot option");
+      const target = {
+        weightGrams: kgToGrams(selection.target.weightKg),
+        rep: selection.target.rep,
+        targetRpe: selection.target.targetRpe,
+      };
+      try {
+        validateTarget(target, slot, exercise.minIncrementGrams);
+      } catch (error) {
+        if (error instanceof Error) badRequest(error.message);
+        throw error;
+      }
+
+      const selectionSnapshot = {
+        ...createSelectionSnapshot(exercise, slot, slot.rule),
+        program: {
+          id: loadedProgram.id,
+          name: loadedProgram.name,
+          weeks: loadedProgram.weeks,
+          dayCount: loadedProgram.dayCount,
+        },
+        day: {
+          id: day.id,
+          name: day.name,
+          orderIndex: day.orderIndex,
+        },
+      };
+      const targetSnapshot = createTargetSnapshot(selectionSnapshot, target);
+      statements.push(
+        DB.prepare(
+          `INSERT INTO cycle_slot_selection
+           (id, cycleId, slotId, exerciseId, snapshot, createdAt)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        ).bind(
+          crypto.randomUUID(),
+          cycleId,
+          slot.id,
+          exercise.id,
+          JSON.stringify(selectionSnapshot),
+          now,
+        ),
+      );
+      statements.push(
+        DB.prepare(
+          `INSERT INTO cycle_target
+           (id, cycleId, slotId, week, weightGrams, rep, targetRpe,
+            approved, snapshot, createdAt)
+           VALUES (?, ?, ?, 1, ?, ?, ?, 1, ?, ?)`,
+        ).bind(
+          crypto.randomUUID(),
+          cycleId,
+          slot.id,
+          target.weightGrams,
+          target.rep,
+          target.targetRpe,
+          targetSnapshot,
+          now,
+        ),
+      );
+    }
+  }
+  try {
+    await DB.batch(statements);
+  } catch (error) {
+    const existing = await findCycleByMutationId(
+      DB,
+      ownerId,
+      data.clientMutationId,
+    );
+    if (existing) {
+      return {
+        cycleId: existing.id,
+        previousCycleId: existing.previousCycleId,
+      };
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    if (
+      message.includes("cycle_owner_active_uq") ||
+      message.includes("cycle.ownerId")
+    ) {
+      throw new Response("An active cycle already exists", { status: 409 });
+    }
+    throw error;
+  }
+  return { cycleId, previousCycleId: previous?.id ?? null };
+}
+
+export const confirmCycle = createServerFn({ method: "POST" })
+  .middleware([ownerMiddleware])
+  .validator(confirmCycleInputSchema)
+  .handler(async ({ data, context }) => {
+    const DB = await runtimeDb();
+    return confirmCycleForOwner(DB, context.ownerId, data);
+  });
+
+export const cycleInputSchemas = {
+  confirmCycle: confirmCycleInputSchema,
+  createCycleDraft: createCycleDraftInputSchema,
+  createProgram: createProgramInputSchema,
+  manageExercise: manageExerciseInputSchema,
+  manageIntensityRule: manageIntensityRuleInputSchema,
+};
+
+export type {
+  ConfirmCycleInput,
+  CreateProgramInput,
+  ManageExerciseInput,
+  ManageIntensityRuleInput,
+};

@@ -8,6 +8,34 @@
       "when": 1788189061320,
       "tag": "0000_slimy_satana",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1788224145112,
+      "tag": "0001_great_micromacro",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1788225142058,
+      "tag": "0002_solid_night_nurse",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1788239873564,
+      "tag": "0003_spotty_galactus",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1788243824740,
+      "tag": "0004_round_pet_avengers",
+      "breakpoints": true
     }
   ]
 }

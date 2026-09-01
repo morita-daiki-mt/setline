@@ -1,40 +1,868 @@
 import { Button } from "@heroui/react";
-import { IconPlayerPlay } from "@tabler/icons-react";
-import { createFileRoute, redirect } from "@tanstack/react-router";
+import { IconCheck } from "@tabler/icons-react";
+import { createFileRoute, redirect, useRouter } from "@tanstack/react-router";
+import { useState } from "react";
+import { weightModes } from "#/domain/cycles";
+import { unwrapServerResponse } from "#/lib/server-response";
 import { getSession } from "#/server/auth-functions";
+import {
+  confirmCycle,
+  createCycleDraft,
+  createProgram,
+  manageExercise,
+} from "#/server/cycle-functions";
+
+function localDate() {
+  const date = new Date();
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
 
 export const Route = createFileRoute("/")({
+  validateSearch: (search: Record<string, unknown>) => ({
+    programId:
+      typeof search.programId === "string" && search.programId.trim()
+        ? search.programId
+        : undefined,
+  }),
   beforeLoad: async () => {
     const session = await getSession();
     if (!session)
       throw redirect({ to: "/login", search: { error: undefined } });
     return session;
   },
+  loaderDeps: ({ search }) => ({ programId: search.programId }),
+  loader: async ({ deps }) =>
+    unwrapServerResponse(await createCycleDraft({ data: deps })),
   component: Today,
 });
 
+type Draft = Awaited<ReturnType<typeof createCycleDraft>>;
+type Exercise = Draft["exercises"][number];
+type Program = NonNullable<Draft["program"]>;
+
+type TargetInput = {
+  weightKg: string;
+  rep: string;
+  targetRpe: string;
+};
+
+function targetValidation(
+  slot: Program["days"][number]["slots"][number],
+  selected: Exercise | undefined,
+  target: TargetInput,
+) {
+  if (!selected) {
+    return {
+      selection: true,
+      weight: false,
+      rep: false,
+      message: "この行の種目を選択してください。",
+    };
+  }
+
+  const weightKg = Number(target.weightKg);
+  const weightFormatInvalid =
+    target.weightKg.trim() === "" || !Number.isFinite(weightKg) || weightKg < 0;
+  if (weightFormatInvalid) {
+    return {
+      selection: false,
+      weight: true,
+      rep: false,
+      message: "重量を0以上の数値で入力してください。",
+    };
+  }
+
+  const weightGrams = Math.round(weightKg * 1000);
+  const weightIncrementInvalid =
+    !Number.isSafeInteger(weightGrams) ||
+    selected.minIncrementGrams <= 0 ||
+    weightGrams % selected.minIncrementGrams !== 0;
+  if (weightIncrementInvalid) {
+    return {
+      selection: false,
+      weight: true,
+      rep: false,
+      message: `重量は${selected.minIncrementKg}kg刻みで入力してください。`,
+    };
+  }
+
+  const rep = Number(target.rep);
+  const repInvalid =
+    !Number.isInteger(rep) || rep < slot.repMin || rep > slot.repMax;
+  if (repInvalid) {
+    return {
+      selection: false,
+      weight: false,
+      rep: true,
+      message: `REPは${slot.repMin}〜${slot.repMax}の整数で入力してください。`,
+    };
+  }
+
+  return {
+    selection: false,
+    weight: false,
+    rep: false,
+    message: null,
+  };
+}
+
 function Today() {
+  const draft = Route.useLoaderData();
+  const router = useRouter();
+  const search = Route.useSearch();
+
+  if (!draft.program) {
+    return (
+      <InitialSetup
+        exercises={draft.exercises}
+        hasPrograms={draft.programs.length > 0}
+        onChanged={() => router.invalidate()}
+      />
+    );
+  }
+
+  return (
+    <CycleSetup
+      key={`${draft.program.id}:${draft.previousCycleId ?? "initial"}`}
+      draft={draft as Draft & { program: Program }}
+      programId={search.programId}
+      onProgramChange={(programId) =>
+        router.navigate({
+          to: "/",
+          search: { programId: programId || undefined },
+        })
+      }
+    />
+  );
+}
+
+function InitialSetup({
+  exercises,
+  hasPrograms,
+  onChanged,
+}: {
+  exercises: Exercise[];
+  hasPrograms: boolean;
+  onChanged: () => void;
+}) {
   return (
     <section className="mx-auto flex w-full max-w-3xl flex-col gap-6">
       <header>
-        <p className="text-sm text-[var(--muted)]">現在のサイクル</p>
-        <h1 className="mt-1 text-3xl font-semibold tracking-tight">今日</h1>
+        <p className="text-sm text-[var(--muted)]">初回セットアップ</p>
+        <h1 className="mt-1 text-3xl font-semibold tracking-tight">
+          サイクル設定
+        </h1>
       </header>
-
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5">
-        <p className="text-sm text-[var(--muted)]">次のトレーニング</p>
-        <p className="mt-2 text-xl font-medium">サイクルを設定してください</p>
-        <p className="mt-2 text-sm leading-6 text-[var(--muted)]">
-          認証とデータ接続が完了しました。サイクル設定はM3で追加します。
-        </p>
-        <Button
-          isDisabled
-          className="mt-6 min-h-12 w-full justify-center gap-2 font-semibold"
-        >
-          <IconPlayerPlay aria-hidden="true" size={20} stroke={1.75} />
-          トレーニングを開始
-        </Button>
-      </div>
+      <p className="text-sm leading-6 text-[var(--muted)]">
+        種目とプログラムを登録すると、各枠の種目とWeek 1目標を確定できます。
+      </p>
+      <ExerciseForm onSaved={onChanged} />
+      <ProgramForm
+        exercises={exercises}
+        disabled={exercises.length === 0}
+        hasPrograms={hasPrograms}
+        onSaved={onChanged}
+      />
     </section>
   );
 }
+
+function ExerciseForm({
+  exercise,
+  onSaved,
+}: {
+  exercise?: Exercise;
+  onSaved: () => void;
+}) {
+  const [name, setName] = useState(exercise?.name ?? "");
+  const [weightMode, setWeightMode] = useState<Exercise["weightMode"]>(
+    exercise?.weightMode ?? "external",
+  );
+  const [minIncrementKg, setMinIncrementKg] = useState(
+    String(exercise?.minIncrementKg ?? 1.25),
+  );
+  const [note, setNote] = useState(exercise?.note ?? "");
+  const [referenceUrl, setReferenceUrl] = useState(
+    exercise?.referenceUrl ?? "",
+  );
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  async function save() {
+    if (saving) return;
+    setError("");
+    setSaved(false);
+    setSaving(true);
+    try {
+      unwrapServerResponse(
+        await manageExercise({
+          data: {
+            ...(exercise ? { id: exercise.id } : {}),
+            name,
+            weightMode,
+            unit: "kg",
+            minIncrementKg: Number(minIncrementKg),
+            note: note || null,
+            referenceUrl: referenceUrl || null,
+          },
+        }),
+      );
+      setSaved(true);
+      onSaved();
+    } catch {
+      setError("種目を保存できませんでした。入力値を確認してください。");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <fieldset className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5">
+      <legend className="px-1 text-lg font-medium">
+        {exercise ? "種目設定を編集" : "種目を追加"}
+      </legend>
+      <div className="mt-4 grid gap-4 sm:grid-cols-2">
+        <label className="grid gap-2 text-sm sm:col-span-2">
+          種目名
+          <input
+            className={inputClass}
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+          />
+        </label>
+        <label className="grid gap-2 text-sm">
+          重量形式
+          <select
+            className={inputClass}
+            value={weightMode}
+            onChange={(event) =>
+              setWeightMode(event.target.value as Exercise["weightMode"])
+            }
+          >
+            {weightModes.map((mode) => (
+              <option key={mode} value={mode}>
+                {mode}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="grid gap-2 text-sm">
+          最小刻み（kg）
+          <input
+            className={inputClass}
+            type="number"
+            min="0.001"
+            step="0.001"
+            value={minIncrementKg}
+            onChange={(event) => setMinIncrementKg(event.target.value)}
+          />
+        </label>
+        <label className="grid gap-2 text-sm sm:col-span-2">
+          メモ
+          <textarea
+            className={inputClass}
+            rows={2}
+            value={note}
+            onChange={(event) => setNote(event.target.value)}
+          />
+        </label>
+        <label className="grid gap-2 text-sm sm:col-span-2">
+          参照URL（任意）
+          <input
+            className={inputClass}
+            type="url"
+            value={referenceUrl}
+            onChange={(event) => setReferenceUrl(event.target.value)}
+          />
+        </label>
+      </div>
+      {error ? (
+        <p className="mt-3 text-sm text-[var(--danger)]" role="alert">
+          {error}
+        </p>
+      ) : null}
+      {saved ? (
+        <output
+          className="mt-3 block text-sm text-[var(--success)]"
+          aria-live="polite"
+        >
+          保存しました。
+        </output>
+      ) : null}
+      <Button className="mt-4 min-h-11" isDisabled={saving} onPress={save}>
+        {saving ? "保存中…" : exercise ? "設定を保存" : "種目を追加"}
+      </Button>
+    </fieldset>
+  );
+}
+
+function ProgramForm({
+  exercises,
+  disabled,
+  hasPrograms,
+  onSaved,
+}: {
+  exercises: Exercise[];
+  disabled: boolean;
+  hasPrograms: boolean;
+  onSaved: () => void;
+}) {
+  const [name, setName] = useState("");
+  const [dayName, setDayName] = useState("Day 1");
+  const [slotName, setSlotName] = useState("Main lift");
+  const [setCount, setSetCount] = useState("3");
+  const [repMin, setRepMin] = useState("5");
+  const [repMax, setRepMax] = useState("8");
+  const [selectedExercises, setSelectedExercises] = useState<string[]>([]);
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  function toggleExercise(id: string) {
+    setSelectedExercises((current) =>
+      current.includes(id)
+        ? current.filter((value) => value !== id)
+        : [...current, id],
+    );
+  }
+
+  async function save() {
+    if (saving) return;
+    setError("");
+    setSaving(true);
+    try {
+      unwrapServerResponse(
+        await createProgram({
+          data: {
+            name,
+            weeks: 4,
+            days: [
+              {
+                name: dayName,
+                slots: [
+                  {
+                    name: slotName,
+                    setCount: Number(setCount),
+                    repMin: Number(repMin),
+                    repMax: Number(repMax),
+                    targetRpe: 8,
+                    restMinSeconds: 120,
+                    restMaxSeconds: 180,
+                    ruleId: null,
+                    exerciseIds: selectedExercises,
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      );
+      onSaved();
+    } catch {
+      setError(
+        "プログラムを保存できませんでした。各枠に種目を1つ以上選んでください。",
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <fieldset
+      className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5"
+      disabled={disabled}
+    >
+      <legend className="px-1 text-lg font-medium">
+        {hasPrograms ? "プログラムを追加" : "プログラムを登録"}
+      </legend>
+      {disabled ? (
+        <p className="mt-3 text-sm text-[var(--muted)]">
+          先に種目を1つ追加してください。
+        </p>
+      ) : null}
+      <div className="mt-4 grid gap-4 sm:grid-cols-2">
+        <label className="grid gap-2 text-sm sm:col-span-2">
+          プログラム名
+          <input
+            className={inputClass}
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+          />
+        </label>
+        <label className="grid gap-2 text-sm">
+          Day名
+          <input
+            className={inputClass}
+            value={dayName}
+            onChange={(event) => setDayName(event.target.value)}
+          />
+        </label>
+        <label className="grid gap-2 text-sm">
+          枠名
+          <input
+            className={inputClass}
+            value={slotName}
+            onChange={(event) => setSlotName(event.target.value)}
+          />
+        </label>
+        <label className="grid gap-2 text-sm">
+          セット数
+          <input
+            className={inputClass}
+            type="number"
+            min="1"
+            value={setCount}
+            onChange={(event) => setSetCount(event.target.value)}
+          />
+        </label>
+        <label className="grid gap-2 text-sm">
+          REP下限
+          <input
+            className={inputClass}
+            type="number"
+            min="1"
+            value={repMin}
+            onChange={(event) => setRepMin(event.target.value)}
+          />
+        </label>
+        <label className="grid gap-2 text-sm">
+          REP上限
+          <input
+            className={inputClass}
+            type="number"
+            min="1"
+            value={repMax}
+            onChange={(event) => setRepMax(event.target.value)}
+          />
+        </label>
+      </div>
+      <p className="mt-4 text-sm">この枠の選択候補</p>
+      <div className="mt-2 grid gap-2">
+        {exercises.map((exercise) => (
+          <label
+            key={exercise.id}
+            className="flex min-h-11 items-center gap-3 rounded-lg border border-[var(--border)] px-3 text-sm"
+          >
+            <input
+              type="checkbox"
+              checked={selectedExercises.includes(exercise.id)}
+              onChange={() => toggleExercise(exercise.id)}
+            />
+            <span>{exercise.name}</span>
+          </label>
+        ))}
+      </div>
+      {error ? (
+        <p className="mt-3 text-sm text-[var(--danger)]" role="alert">
+          {error}
+        </p>
+      ) : null}
+      <Button className="mt-4 min-h-11" isDisabled={saving} onPress={save}>
+        {saving ? "保存中…" : "プログラムを保存"}
+      </Button>
+    </fieldset>
+  );
+}
+
+function CycleSetup({
+  draft,
+  programId,
+  onProgramChange,
+}: {
+  draft: Draft & { program: Program };
+  programId?: string;
+  onProgramChange: (programId: string) => void;
+}) {
+  const program = draft.program;
+  const router = useRouter();
+  const slots = program.days.flatMap((day) => day.slots);
+  const [selections, setSelections] = useState<Record<string, string>>(() =>
+    Object.fromEntries(
+      slots.map((slot) => [slot.id, slot.selectedExerciseId ?? ""]),
+    ),
+  );
+  const [targets, setTargets] = useState<
+    Record<string, { weightKg: string; rep: string; targetRpe: string }>
+  >(() =>
+    Object.fromEntries(
+      slots.map((slot) => [
+        slot.id,
+        {
+          weightKg: String(slot.target.weightKg),
+          rep: String(slot.target.rep),
+          targetRpe: slot.target.targetRpe ? String(slot.target.targetRpe) : "",
+        },
+      ]),
+    ),
+  );
+  const [startDate, setStartDate] = useState(() => localDate());
+  const [clientMutationId] = useState(() => crypto.randomUUID());
+  const [error, setError] = useState("");
+  const [confirmed, setConfirmed] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [showExerciseForm, setShowExerciseForm] = useState(false);
+  const [showProgramForm, setShowProgramForm] = useState(false);
+
+  function updateTarget(
+    slotId: string,
+    field: "weightKg" | "rep" | "targetRpe",
+    value: string,
+  ) {
+    setTargets((current) => ({
+      ...current,
+      [slotId]: { ...current[slotId], [field]: value },
+    }));
+  }
+
+  async function submit() {
+    if (submitting) return;
+    setError("");
+    setConfirmed("");
+    const invalidSlot = slots.find((slot) => {
+      const selected = slot.options.find(
+        (exercise) => exercise.id === selections[slot.id],
+      );
+      return (
+        targetValidation(slot, selected, targets[slot.id]).message !== null
+      );
+    });
+    if (invalidSlot) {
+      const selected = invalidSlot.options.find(
+        (exercise) => exercise.id === selections[invalidSlot.id],
+      );
+      const validation = targetValidation(
+        invalidSlot,
+        selected,
+        targets[invalidSlot.id],
+      );
+      setError(
+        `「${invalidSlot.name}」を確認してください。${validation.message}`,
+      );
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const result = unwrapServerResponse(
+        await confirmCycle({
+          data: {
+            clientMutationId,
+            programId: program.id,
+            startDate,
+            selections: slots.map((slot) => {
+              const target = targets[slot.id];
+              return {
+                slotId: slot.id,
+                exerciseId: selections[slot.id],
+                target: {
+                  weightKg: Number(target.weightKg),
+                  rep: Number(target.rep),
+                  targetRpe: target.targetRpe
+                    ? (Number(target.targetRpe) as 6 | 7 | 8 | 9 | 9.5 | 10)
+                    : null,
+                },
+              };
+            }),
+          },
+        }),
+      );
+      setConfirmed(`サイクルを確定しました（${result.cycleId}）。`);
+    } catch (error) {
+      const status =
+        error instanceof Response
+          ? error.status
+          : error &&
+              typeof error === "object" &&
+              "status" in error &&
+              typeof error.status === "number"
+            ? error.status
+            : undefined;
+      setError(
+        status === 409
+          ? "別の操作でサイクルが確定しました。画面を再読み込みして最新状態を確認してください。"
+          : "サイクルを確定できませんでした。重量、REP、刻みを確認してください。",
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <section className="mx-auto flex w-full max-w-4xl flex-col gap-6">
+      <header>
+        <p className="text-sm text-[var(--muted)]">
+          {draft.previousCycleId ? "次のサイクル" : "初回セットアップ"}
+        </p>
+        <h1 className="mt-1 text-3xl font-semibold tracking-tight">
+          サイクル設定
+        </h1>
+      </header>
+      <section
+        className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5"
+        aria-labelledby="cycle-additional-settings"
+      >
+        <h2 id="cycle-additional-settings" className="text-lg font-medium">
+          設定を追加
+        </h2>
+        <div className="mt-3 flex flex-wrap gap-3">
+          <Button
+            variant="secondary"
+            aria-expanded={showExerciseForm}
+            onPress={() => setShowExerciseForm((open) => !open)}
+          >
+            種目を追加
+          </Button>
+          <Button
+            variant="secondary"
+            aria-expanded={showProgramForm}
+            onPress={() => setShowProgramForm((open) => !open)}
+          >
+            プログラムを追加
+          </Button>
+        </div>
+        {showExerciseForm ? (
+          <div className="mt-4">
+            <ExerciseForm onSaved={() => void router.invalidate()} />
+          </div>
+        ) : null}
+        {showProgramForm ? (
+          <div className="mt-4">
+            <ProgramForm
+              exercises={draft.exercises}
+              disabled={false}
+              hasPrograms
+              onSaved={() => void router.invalidate()}
+            />
+          </div>
+        ) : null}
+      </section>
+      <fieldset
+        className="grid gap-6 border-0 p-0"
+        disabled={submitting || !!confirmed}
+      >
+        <legend className="sr-only">サイクル設定入力</legend>
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5">
+          <label className="grid gap-2 text-sm">
+            プログラム
+            <select
+              className={inputClass}
+              value={programId ?? program.id}
+              onChange={(event) => onProgramChange(event.target.value)}
+            >
+              {draft.programs.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="mt-4 grid gap-2 text-sm sm:max-w-xs">
+            開始日
+            <input
+              className={inputClass}
+              type="date"
+              value={startDate}
+              onChange={(event) => setStartDate(event.target.value)}
+            />
+          </label>
+        </div>
+        {program.days.map((day) => (
+          <section key={day.id} aria-labelledby={`day-${day.id}`}>
+            <h2 id={`day-${day.id}`} className="mb-3 text-lg font-medium">
+              {day.name}
+            </h2>
+            <div className="grid gap-4">
+              {day.slots.map((slot) => {
+                const selected = slot.options.find(
+                  (exercise) => exercise.id === selections[slot.id],
+                );
+                const target = targets[slot.id];
+                const validation = targetValidation(slot, selected, target);
+                const errorId = `slot-${slot.id}-error`;
+                const changed =
+                  slot.selectedExerciseId !== null &&
+                  slot.selectedExerciseId !== selections[slot.id];
+                return (
+                  <article
+                    key={slot.id}
+                    className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <p className="text-sm text-[var(--muted)]">種目枠</p>
+                        <h3 className="mt-1 text-lg font-medium">
+                          {slot.name}
+                        </h3>
+                      </div>
+                      {changed ? (
+                        <span className="rounded-full bg-[var(--surface-2)] px-3 py-1 text-xs text-[var(--warning)]">
+                          変更
+                        </span>
+                      ) : slot.inherited ? (
+                        <span className="rounded-full bg-[var(--surface-2)] px-3 py-1 text-xs text-[var(--muted)]">
+                          前回から継承
+                        </span>
+                      ) : null}
+                    </div>
+                    <label className="mt-4 grid gap-2 text-sm">
+                      種目選択
+                      <select
+                        className={inputClass}
+                        value={selections[slot.id]}
+                        aria-invalid={validation.selection ? true : undefined}
+                        aria-describedby={
+                          validation.selection ? errorId : undefined
+                        }
+                        onChange={(event) =>
+                          setSelections((current) => ({
+                            ...current,
+                            [slot.id]: event.target.value,
+                          }))
+                        }
+                      >
+                        <option value="">未設定</option>
+                        {slot.options.map((exercise) => (
+                          <option key={exercise.id} value={exercise.id}>
+                            {exercise.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {validation.message ? (
+                      <p
+                        id={errorId}
+                        className="mt-2 text-sm text-[var(--warning)]"
+                        role="alert"
+                      >
+                        {validation.message}
+                      </p>
+                    ) : null}
+                    {selected ? (
+                      <ExerciseEditor key={selected.id} exercise={selected} />
+                    ) : null}
+                    <div className="mt-5 border-t border-[var(--border)] pt-4">
+                      <p className="text-sm font-medium">Week 1目標</p>
+                      <div className="mt-3 grid gap-3 sm:grid-cols-3">
+                        <label className="grid gap-2 text-sm">
+                          重量（kg）
+                          <input
+                            className={inputClass}
+                            type="number"
+                            min="0"
+                            step="0.001"
+                            value={target.weightKg}
+                            aria-invalid={validation.weight ? true : undefined}
+                            aria-describedby={
+                              validation.weight ? errorId : undefined
+                            }
+                            onChange={(event) =>
+                              updateTarget(
+                                slot.id,
+                                "weightKg",
+                                event.target.value,
+                              )
+                            }
+                          />
+                        </label>
+                        <label className="grid gap-2 text-sm">
+                          REP（{slot.repMin}〜{slot.repMax}）
+                          <input
+                            className={inputClass}
+                            type="number"
+                            min={slot.repMin}
+                            max={slot.repMax}
+                            value={target.rep}
+                            aria-invalid={validation.rep ? true : undefined}
+                            aria-describedby={
+                              validation.rep ? errorId : undefined
+                            }
+                            onChange={(event) =>
+                              updateTarget(slot.id, "rep", event.target.value)
+                            }
+                          />
+                        </label>
+                        <label className="grid gap-2 text-sm">
+                          目標RPE
+                          <select
+                            className={inputClass}
+                            value={target.targetRpe}
+                            onChange={(event) =>
+                              updateTarget(
+                                slot.id,
+                                "targetRpe",
+                                event.target.value,
+                              )
+                            }
+                          >
+                            <option value="">指定なし</option>
+                            {[6, 7, 8, 9, 9.5, 10].map((rpe) => (
+                              <option key={rpe} value={rpe}>
+                                {rpe}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+        ))}
+      </fieldset>
+      {error ? (
+        <p className="text-sm text-[var(--danger)]" role="alert">
+          {error}
+        </p>
+      ) : null}
+      {confirmed ? (
+        <output
+          className="block text-sm text-[var(--success)]"
+          aria-live="polite"
+        >
+          {confirmed}
+        </output>
+      ) : null}
+      <Button
+        className="min-h-12 w-full justify-center gap-2 font-semibold"
+        isDisabled={submitting || !!confirmed}
+        onPress={submit}
+      >
+        <IconCheck aria-hidden="true" size={20} stroke={1.75} />
+        {submitting ? "確定中…" : "サイクルを確定する"}
+      </Button>
+      <p className="text-center text-xs text-[var(--muted)]">
+        セッション開始とDay進行はM4で追加します。
+      </p>
+    </section>
+  );
+}
+
+function ExerciseEditor({ exercise }: { exercise: Exercise }) {
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  if (!open) {
+    return (
+      <Button
+        className="mt-3 min-h-10"
+        variant="secondary"
+        onPress={() => setOpen(true)}
+      >
+        種目設定を確認・編集
+      </Button>
+    );
+  }
+  return (
+    <div className="mt-3">
+      <ExerciseForm
+        exercise={exercise}
+        onSaved={() => {
+          void router.invalidate();
+        }}
+      />
+    </div>
+  );
+}
+
+const inputClass =
+  "min-h-11 w-full rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 text-[var(--foreground)]";

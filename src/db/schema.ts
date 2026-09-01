@@ -1,6 +1,8 @@
+import { sql } from "drizzle-orm";
 import {
   index,
   integer,
+  real,
   sqliteTable,
   text,
   uniqueIndex,
@@ -73,4 +75,208 @@ export const verification = sqliteTable(
     updatedAt: integer({ mode: "timestamp_ms" }).notNull(),
   },
   (table) => [index("verification_identifier_idx").on(table.identifier)],
+);
+
+export const exercise = sqliteTable(
+  "exercise",
+  {
+    id: text().primaryKey(),
+    ownerId: text()
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    name: text().notNull(),
+    weightMode: text().notNull(),
+    unit: text().notNull().default("kg"),
+    minIncrementGrams: integer().notNull(),
+    note: text(),
+    referenceUrl: text(),
+    createdAt: integer({ mode: "timestamp_ms" }).notNull(),
+    updatedAt: integer({ mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [index("exercise_ownerId_idx").on(table.ownerId)],
+);
+
+export const program = sqliteTable(
+  "program",
+  {
+    id: text().primaryKey(),
+    ownerId: text()
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    name: text().notNull(),
+    weeks: integer().notNull(),
+    dayCount: integer().notNull(),
+    status: text().notNull().default("active"),
+    createdAt: integer({ mode: "timestamp_ms" }).notNull(),
+    updatedAt: integer({ mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [index("program_ownerId_idx").on(table.ownerId)],
+);
+
+export const intensityRule = sqliteTable(
+  "intensity_rule",
+  {
+    id: text().primaryKey(),
+    ownerId: text()
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    name: text().notNull(),
+    weekStart: integer().notNull().default(1),
+    weekEnd: integer().notNull().default(52),
+    inputKind: text().notNull().default("none"),
+    excludeFromProgression: integer({ mode: "boolean" })
+      .notNull()
+      .default(false),
+    definition: text().notNull(),
+    createdAt: integer({ mode: "timestamp_ms" }).notNull(),
+    updatedAt: integer({ mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [index("intensity_rule_ownerId_idx").on(table.ownerId)],
+);
+
+export const programDay = sqliteTable(
+  "program_day",
+  {
+    id: text().primaryKey(),
+    programId: text()
+      .notNull()
+      .references(() => program.id, { onDelete: "cascade" }),
+    orderIndex: integer().notNull(),
+    name: text().notNull(),
+  },
+  (table) => [
+    uniqueIndex("program_day_program_order_uq").on(
+      table.programId,
+      table.orderIndex,
+    ),
+  ],
+);
+
+export const exerciseSlot = sqliteTable(
+  "exercise_slot",
+  {
+    id: text().primaryKey(),
+    dayId: text()
+      .notNull()
+      .references(() => programDay.id, { onDelete: "cascade" }),
+    orderIndex: integer().notNull(),
+    name: text().notNull(),
+    setCount: integer().notNull(),
+    repMin: integer().notNull(),
+    repMax: integer().notNull(),
+    targetRpe: real(),
+    restMinSeconds: integer().notNull(),
+    restMaxSeconds: integer().notNull(),
+    ruleId: text().references(() => intensityRule.id, {
+      onDelete: "set null",
+    }),
+  },
+  (table) => [
+    uniqueIndex("exercise_slot_day_order_uq").on(table.dayId, table.orderIndex),
+    index("exercise_slot_dayId_idx").on(table.dayId),
+  ],
+);
+
+export const slotOption = sqliteTable(
+  "slot_option",
+  {
+    id: text().primaryKey(),
+    slotId: text()
+      .notNull()
+      .references(() => exerciseSlot.id, { onDelete: "cascade" }),
+    exerciseId: text()
+      .notNull()
+      .references(() => exercise.id, { onDelete: "cascade" }),
+    orderIndex: integer().notNull(),
+  },
+  (table) => [
+    uniqueIndex("slot_option_slot_exercise_uq").on(
+      table.slotId,
+      table.exerciseId,
+    ),
+    index("slot_option_slotId_idx").on(table.slotId),
+  ],
+);
+
+export const cycle = sqliteTable(
+  "cycle",
+  {
+    id: text().primaryKey(),
+    ownerId: text()
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    programId: text()
+      .notNull()
+      .references(() => program.id, { onDelete: "restrict" }),
+    clientMutationId: text(),
+    previousCycleId: text(),
+    startDate: text().notNull(),
+    currentWeek: integer().notNull().default(1),
+    status: text().notNull().default("active"),
+    createdAt: integer({ mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [
+    index("cycle_ownerId_createdAt_idx").on(table.ownerId, table.createdAt),
+    index("cycle_ownerId_status_idx").on(table.ownerId, table.status),
+    uniqueIndex("cycle_owner_client_mutation_uq").on(
+      table.ownerId,
+      table.clientMutationId,
+    ),
+    uniqueIndex("cycle_owner_active_uq")
+      .on(table.ownerId)
+      .where(sql`${table.status} = 'active'`),
+  ],
+);
+
+export const cycleSlotSelection = sqliteTable(
+  "cycle_slot_selection",
+  {
+    id: text().primaryKey(),
+    cycleId: text()
+      .notNull()
+      .references(() => cycle.id, { onDelete: "cascade" }),
+    slotId: text()
+      .notNull()
+      .references(() => exerciseSlot.id, { onDelete: "restrict" }),
+    exerciseId: text()
+      .notNull()
+      .references(() => exercise.id, { onDelete: "restrict" }),
+    snapshot: text().notNull(),
+    createdAt: integer({ mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [
+    uniqueIndex("cycle_slot_selection_cycle_slot_uq").on(
+      table.cycleId,
+      table.slotId,
+    ),
+    index("cycle_slot_selection_cycleId_idx").on(table.cycleId),
+  ],
+);
+
+export const cycleTarget = sqliteTable(
+  "cycle_target",
+  {
+    id: text().primaryKey(),
+    cycleId: text()
+      .notNull()
+      .references(() => cycle.id, { onDelete: "cascade" }),
+    slotId: text()
+      .notNull()
+      .references(() => exerciseSlot.id, { onDelete: "restrict" }),
+    week: integer().notNull(),
+    weightGrams: integer().notNull(),
+    rep: integer().notNull(),
+    targetRpe: real(),
+    approved: integer({ mode: "boolean" }).notNull().default(false),
+    snapshot: text().notNull(),
+    createdAt: integer({ mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [
+    uniqueIndex("cycle_target_cycle_week_slot_uq").on(
+      table.cycleId,
+      table.week,
+      table.slotId,
+    ),
+    index("cycle_target_cycleId_week_idx").on(table.cycleId, table.week),
+  ],
 );
