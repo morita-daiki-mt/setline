@@ -169,6 +169,16 @@ function fixture(onQuery?: () => void) {
   return { db, DB: d1Adapter(db, onQuery) };
 }
 
+function withBatchRace(DB: D1Database, beforeBatch: () => void) {
+  return {
+    prepare: DB.prepare,
+    batch: async (statements: unknown) => {
+      beforeBatch();
+      return DB.batch(statements as never);
+    },
+  } as unknown as D1Database;
+}
+
 let currentDb: DatabaseSync | undefined;
 
 afterEach(() => {
@@ -177,6 +187,48 @@ afterEach(() => {
 });
 
 describe("online workout session core", () => {
+  it("rolls back when the active cycle changes before the start batch", async () => {
+    const value = fixture();
+    currentDb = value.db;
+    const { db, DB } = value;
+    const raceDB = withBatchRace(DB, () => {
+      db.prepare(
+        "UPDATE cycle SET status = 'completed' WHERE id = 'cycle-a'",
+      ).run();
+    });
+
+    await expect(
+      startWorkoutForOwner(raceDB, "owner-a", {
+        dayId: "day-1",
+        readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(
+      db.prepare("SELECT COUNT(*) AS count FROM workout_session").get(),
+    ).toEqual({
+      count: 0,
+    });
+    expect(
+      db.prepare("SELECT status FROM cycle WHERE id = 'cycle-a'").get(),
+    ).toEqual({ status: "completed" });
+  });
+
+  it("does not start a workout from an unapproved target", async () => {
+    const value = fixture();
+    currentDb = value.db;
+    const { db, DB } = value;
+    db.prepare(
+      "UPDATE cycle_target SET approved = 0 WHERE cycleId = 'cycle-a' AND slotId = 'slot-press'",
+    ).run();
+
+    await expect(
+      startWorkoutForOwner(DB, "owner-a", {
+        dayId: "day-1",
+        readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+  });
+
   it("records arbitrary exercise order, one-tap RPE, REST, skips, and all session transitions", async () => {
     const value = fixture();
     currentDb = value.db;
@@ -199,7 +251,9 @@ describe("online workout session core", () => {
       db.prepare("SELECT bodyWeightGrams FROM session_readiness").get(),
     ).toEqual({ bodyWeightGrams: 70500 });
 
-    const rowSet = workout?.exercises[1]?.sets[0];
+    const rowSet = workout?.exercises[1]?.sets.find(
+      (set) => set.kind === "work",
+    );
     expect(rowSet).toBeDefined();
     await recordSetForOwner(DB, "owner-a", {
       sessionId: started.sessionId,
@@ -216,7 +270,8 @@ describe("online workout session core", () => {
     ).toEqual({ leftRep: 5, rightRep: 5, actualWeightGrams: 12000 });
 
     workout = (await getWorkoutDashboardForOwner(DB, "owner-a")).activeSession;
-    const pressSets = workout?.exercises[0]?.sets ?? [];
+    const pressSets =
+      workout?.exercises[0]?.sets.filter((set) => set.kind === "work") ?? [];
     const firstPress = pressSets[0];
     await recordSetForOwner(DB, "owner-a", {
       sessionId: started.sessionId,
@@ -260,6 +315,19 @@ describe("online workout session core", () => {
       skipReason: "other",
       skipNote: "フォームを確認",
     });
+
+    workout = (await getWorkoutDashboardForOwner(DB, "owner-a")).activeSession;
+    for (const warmup of workout?.exercises.flatMap((exercise) =>
+      exercise.sets.filter(
+        (set) => set.kind === "warmup" && set.status === "pending",
+      ),
+    ) ?? []) {
+      await recordSetForOwner(DB, "owner-a", {
+        sessionId: started.sessionId,
+        setId: warmup.id,
+        action: "complete",
+      });
+    }
 
     await updateWorkoutForOwner(DB, "owner-a", {
       sessionId: started.sessionId,
@@ -326,6 +394,362 @@ describe("online workout session core", () => {
     });
   });
 
+  it("snapshots M5 recommendations and excludes warmups from history", async () => {
+    const value = fixture();
+    currentDb = value.db;
+    const { db, DB } = value;
+    const first = await startWorkoutForOwner(DB, "owner-a", {
+      dayId: "day-1",
+      readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
+    });
+    let workout = (await getWorkoutDashboardForOwner(DB, "owner-a"))
+      .activeSession;
+    const pressWork =
+      workout?.exercises[0]?.sets.filter((set) => set.kind === "work") ?? [];
+    const historySetId = pressWork[0]?.id ?? "";
+    await recordSetForOwner(DB, "owner-a", {
+      sessionId: first.sessionId,
+      setId: historySetId,
+      action: "complete",
+      weightKg: 20,
+      rep: 8,
+      rpe: 8,
+    });
+    await updateWorkoutForOwner(DB, "owner-a", {
+      sessionId: first.sessionId,
+      action: "partial",
+      reason: "time",
+    });
+
+    const second = await startWorkoutForOwner(DB, "owner-a", {
+      dayId: "day-2",
+      readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
+    });
+    await updateWorkoutForOwner(DB, "owner-a", {
+      sessionId: second.sessionId,
+      action: "partial",
+      reason: "time",
+    });
+
+    const next = await startWorkoutForOwner(DB, "owner-a", {
+      dayId: "day-1",
+      readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
+    });
+    const snapshotRow = db
+      .prepare(
+        `SELECT se.recommendationSnapshot
+         FROM session_exercise se
+         WHERE se.sessionId = ? AND se.slotId = 'slot-press'`,
+      )
+      .get(next.sessionId) as { recommendationSnapshot: string };
+    const recommendation = JSON.parse(snapshotRow.recommendationSnapshot) as {
+      weightGrams: number;
+      reasonCode: string;
+      usedSetIds: string[];
+      warmup: unknown[];
+    };
+    expect(recommendation).toMatchObject({
+      weightGrams: 21000,
+      reasonCode: "increase-after-top-reps",
+      usedSetIds: [historySetId],
+    });
+    expect(recommendation.warmup).toHaveLength(3);
+    workout = (await getWorkoutDashboardForOwner(DB, "owner-a")).activeSession;
+    expect(
+      workout?.exercises[0]?.sets.filter((set) => set.kind === "warmup"),
+    ).toHaveLength(3);
+  });
+
+  it("ignores a cancelled partial session when recommending from prior work", async () => {
+    const value = fixture();
+    currentDb = value.db;
+    const { db, DB } = value;
+    db.exec(`
+      INSERT INTO cycle
+        (id, ownerId, programId, clientMutationId, previousCycleId, startDate,
+         currentWeek, status, createdAt)
+      VALUES ('history-cycle', 'owner-a', 'program-a', 'history-mutation', NULL,
+              '2026-08-01', 1, 'completed', -1);
+      INSERT INTO workout_session
+        (id, ownerId, cycleId, dayId, week, status, startedAt, endedAt, revision)
+      VALUES ('valid-history-session', 'owner-a', 'history-cycle', 'day-1', 1,
+              'completed', 10, 11, 0),
+             ('cancelled-history-session', 'owner-a', 'cycle-a', 'day-1', 1,
+              'partially-completed', 20, 21, 0);
+      INSERT INTO session_exercise
+        (id, sessionId, slotId, exerciseId, orderIndex, status,
+         exerciseSnapshot, slotSnapshot, recommendationSnapshot)
+      VALUES ('valid-history-exercise', 'valid-history-session', 'slot-press',
+              'exercise-press', 0, 'completed', '{}', '{}', '{}'),
+             ('cancelled-history-exercise', 'cancelled-history-session',
+              'slot-press', 'exercise-press', 0, 'completed', '{}', '{}', '{}');
+      INSERT INTO set_log
+        (id, sessionExerciseId, kind, orderIndex, status,
+         actualWeightGrams, actualRep, rpe, completedAt)
+      VALUES ('valid-history-set', 'valid-history-exercise', 'work', 0,
+              'completed', 20000, 8, 8, 11),
+             ('cancelled-history-set', 'cancelled-history-exercise', 'work', 0,
+              'completed', 25000, 8, 8, 21);
+    `);
+    await updateWorkoutForOwner(DB, "owner-a", {
+      sessionId: "cancelled-history-session",
+      action: "cancel",
+      note: "誤操作",
+    });
+    db.prepare("UPDATE cycle SET currentWeek = 2 WHERE id = 'cycle-a'").run();
+
+    const started = await startWorkoutForOwner(DB, "owner-a", {
+      dayId: "day-1",
+      readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
+    });
+    const recommendation = JSON.parse(
+      (
+        db
+          .prepare(
+            "SELECT recommendationSnapshot FROM session_exercise WHERE sessionId = ? AND slotId = 'slot-press'",
+          )
+          .get(started.sessionId) as { recommendationSnapshot: string }
+      ).recommendationSnapshot,
+    ) as { weightGrams: number; usedSetIds: string[] };
+    expect(recommendation).toMatchObject({
+      weightGrams: 21000,
+      usedSetIds: ["valid-history-set"],
+    });
+  });
+
+  it("keeps the approved Week 1 target after a user edits the proposal", async () => {
+    const value = fixture();
+    currentDb = value.db;
+    const { db, DB } = value;
+    db.exec(`
+      INSERT INTO cycle
+        (id, ownerId, programId, clientMutationId, startDate,
+         currentWeek, status, createdAt)
+      VALUES ('previous-cycle', 'owner-a', 'program-a', 'previous-mutation',
+              '2026-08-01', 2, 'completed', -1);
+      INSERT INTO workout_session
+        (id, ownerId, cycleId, dayId, week, status, startedAt, endedAt, revision)
+      VALUES ('previous-session', 'owner-a', 'previous-cycle', 'day-1', 2,
+              'completed', 20, NULL, 0),
+             ('previous-session-old', 'owner-a', 'previous-cycle', 'day-1', 1,
+              'completed', 10, NULL, 0);
+      INSERT INTO session_exercise
+        (id, sessionId, slotId, exerciseId, orderIndex, status,
+         exerciseSnapshot, slotSnapshot, recommendationSnapshot)
+      VALUES ('previous-exercise', 'previous-session', 'slot-press',
+              'exercise-press', 0, 'completed', '{}', '{"rule":null}', '{}');
+      INSERT INTO session_exercise
+        (id, sessionId, slotId, exerciseId, orderIndex, status,
+         exerciseSnapshot, slotSnapshot, recommendationSnapshot)
+      VALUES ('previous-exercise-old', 'previous-session-old', 'slot-press',
+              'exercise-press', 0, 'completed', '{}', '{"rule":null}', '{}');
+      INSERT INTO set_log
+        (id, sessionExerciseId, kind, orderIndex, status,
+         actualWeightGrams, actualRep, rpe, completedAt)
+      VALUES ('previous-set', 'previous-exercise', 'work', 0, 'completed',
+              20000, 8, 8, 1);
+      INSERT INTO set_log
+        (id, sessionExerciseId, kind, orderIndex, status,
+         actualWeightGrams, actualRep, rpe, completedAt)
+      VALUES ('previous-set-old', 'previous-exercise-old', 'work', 0,
+              'completed', 19000, 8, 8, 100);
+    `);
+
+    const started = await startWorkoutForOwner(DB, "owner-a", {
+      dayId: "day-1",
+      readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
+    });
+    const recommendation = JSON.parse(
+      (
+        db
+          .prepare(
+            "SELECT recommendationSnapshot FROM session_exercise WHERE sessionId = ? AND slotId = 'slot-press'",
+          )
+          .get(started.sessionId) as { recommendationSnapshot: string }
+      ).recommendationSnapshot,
+    ) as {
+      weightGrams: number;
+      reasonCode: string;
+      source: string;
+      usedSetIds: string[];
+    };
+    expect(recommendation).toMatchObject({
+      weightGrams: 20000,
+      reasonCode: "increase-after-top-reps",
+      source: "approved-target",
+      usedSetIds: ["previous-set"],
+      previous: { setId: "previous-set" },
+    });
+  });
+
+  it("uses unilateral snapshot side REP defaults when input omits both sides", async () => {
+    const value = fixture();
+    currentDb = value.db;
+    const { db, DB } = value;
+    db.exec(`
+      INSERT INTO workout_session
+        (id, ownerId, cycleId, dayId, week, status, startedAt, endedAt, revision)
+      VALUES ('unilateral-history-session', 'owner-a', 'cycle-a', 'day-1', 1,
+              'completed', 1, 2, 0);
+      INSERT INTO session_exercise
+        (id, sessionId, slotId, exerciseId, orderIndex, status,
+         exerciseSnapshot, slotSnapshot, recommendationSnapshot)
+      VALUES ('unilateral-history-exercise', 'unilateral-history-session',
+              'slot-row', 'exercise-row', 1, 'completed',
+              '${selectionSnapshot({
+                dayId: "day-1",
+                dayName: "Day 1",
+                dayOrderIndex: 0,
+                slotId: "slot-row",
+                slotName: "Row slot",
+                slotOrderIndex: 1,
+                exerciseId: "exercise-row",
+                exerciseName: "Row",
+                weightMode: "unilateral",
+              }).replace(/'/g, "''")}', '{}', '{}');
+      INSERT INTO set_log
+        (id, sessionExerciseId, kind, orderIndex, status,
+         actualWeightGrams, leftRep, rightRep, rpe, completedAt)
+      VALUES ('unilateral-history-set', 'unilateral-history-exercise', 'work', 0,
+              'completed', 12000, 8, 6, 8, 2);
+      UPDATE cycle SET currentWeek = 2 WHERE id = 'cycle-a';
+    `);
+
+    const started = await startWorkoutForOwner(DB, "owner-a", {
+      dayId: "day-1",
+      readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
+    });
+    const workout = (await getWorkoutDashboardForOwner(DB, "owner-a"))
+      .activeSession;
+    const rowSet = workout?.exercises
+      .find((exercise) => exercise.exerciseId === "exercise-row")
+      ?.sets.find((set) => set.kind === "work");
+    await recordSetForOwner(DB, "owner-a", {
+      sessionId: started.sessionId,
+      setId: rowSet?.id ?? "",
+      action: "complete",
+      rpe: 8,
+    });
+
+    expect(
+      db
+        .prepare("SELECT leftRep, rightRep FROM set_log WHERE id = ?")
+        .get(rowSet?.id ?? ""),
+    ).toEqual({ leftRep: 8, rightRep: 7 });
+  });
+
+  it("excludes every set from a pain partial session", async () => {
+    const value = fixture();
+    currentDb = value.db;
+    const { db, DB } = value;
+    const exercise = selectionSnapshot({
+      dayId: "day-1",
+      dayName: "Day 1",
+      dayOrderIndex: 0,
+      slotId: "slot-press",
+      slotName: "Press slot",
+      slotOrderIndex: 0,
+      exerciseId: "exercise-press",
+      exerciseName: "Press",
+      setCount: 2,
+    });
+    db.exec(`
+      INSERT INTO workout_session
+        (id, ownerId, cycleId, dayId, week, status, startedAt, endedAt, revision)
+      VALUES ('pain-history-session', 'owner-a', 'cycle-a', 'day-1', 1,
+              'partially-completed', 1, 2, 0);
+      INSERT INTO session_exercise
+        (id, sessionId, slotId, exerciseId, orderIndex, status,
+         exerciseSnapshot, slotSnapshot, recommendationSnapshot)
+      VALUES ('pain-history-exercise', 'pain-history-session', 'slot-press',
+              'exercise-press', 0, 'completed',
+              '${exercise.replace(/'/g, "''")}', '{}', '{}');
+      INSERT INTO set_log
+        (id, sessionExerciseId, kind, orderIndex, status,
+         actualWeightGrams, actualRep, rpe, completedAt)
+      VALUES ('pain-history-low', 'pain-history-exercise', 'work', 0,
+              'completed', 20000, 4, 8, 2);
+      INSERT INTO set_log
+        (id, sessionExerciseId, kind, orderIndex, status,
+         skipReason, completedAt)
+      VALUES ('pain-history-stop', 'pain-history-exercise', 'work', 1,
+              'skipped', 'pain', 2);
+      UPDATE cycle SET currentWeek = 2 WHERE id = 'cycle-a';
+    `);
+
+    const started = await startWorkoutForOwner(DB, "owner-a", {
+      dayId: "day-1",
+      readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
+    });
+    const recommendation = JSON.parse(
+      (
+        db
+          .prepare(
+            "SELECT recommendationSnapshot FROM session_exercise WHERE sessionId = ? AND slotId = 'slot-press'",
+          )
+          .get(started.sessionId) as { recommendationSnapshot: string }
+      ).recommendationSnapshot,
+    ) as { reasonCode: string; usedSetIds: string[] };
+    expect(recommendation).toMatchObject({
+      reasonCode: "no-comparable-history",
+      usedSetIds: [],
+    });
+  });
+
+  it("falls back to the cycle selection rule for a legacy session snapshot", async () => {
+    const value = fixture();
+    currentDb = value.db;
+    const { db, DB } = value;
+    const selection = JSON.parse(
+      (
+        db
+          .prepare(
+            "SELECT snapshot FROM cycle_slot_selection WHERE id = 'selection-press'",
+          )
+          .get() as { snapshot: string }
+      ).snapshot,
+    ) as { rule: unknown };
+    selection.rule = { excludeFromProgression: true };
+    db.prepare(
+      "UPDATE cycle_slot_selection SET snapshot = ? WHERE id = 'selection-press'",
+    ).run(JSON.stringify(selection));
+    db.exec(`
+      INSERT INTO workout_session
+        (id, ownerId, cycleId, dayId, week, status, startedAt, endedAt, revision)
+      VALUES ('legacy-rule-session', 'owner-a', 'cycle-a', 'day-1', 1,
+              'completed', 1, 2, 0);
+      INSERT INTO session_exercise
+        (id, sessionId, slotId, exerciseId, orderIndex, status,
+         exerciseSnapshot, slotSnapshot, recommendationSnapshot)
+      VALUES ('legacy-rule-exercise', 'legacy-rule-session', 'slot-press',
+              'exercise-press', 0, 'completed', '{}', '{}', '{}');
+      INSERT INTO set_log
+        (id, sessionExerciseId, kind, orderIndex, status,
+         actualWeightGrams, actualRep, rpe, completedAt)
+      VALUES ('legacy-rule-set', 'legacy-rule-exercise', 'work', 0,
+              'completed', 20000, 8, 8, 2);
+      UPDATE cycle SET currentWeek = 2 WHERE id = 'cycle-a';
+    `);
+
+    const started = await startWorkoutForOwner(DB, "owner-a", {
+      dayId: "day-1",
+      readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
+    });
+    const recommendation = JSON.parse(
+      (
+        db
+          .prepare(
+            "SELECT recommendationSnapshot FROM session_exercise WHERE sessionId = ? AND slotId = 'slot-press'",
+          )
+          .get(started.sessionId) as { recommendationSnapshot: string }
+      ).recommendationSnapshot,
+    ) as { reasonCode: string; usedSetIds: string[] };
+    expect(recommendation).toMatchObject({
+      reasonCode: "no-comparable-history",
+      usedSetIds: [],
+    });
+  });
+
   it("rejects another owner and completes warmups without RPE", async () => {
     const value = fixture();
     currentDb = value.db;
@@ -334,22 +758,20 @@ describe("online workout session core", () => {
       dayId: "day-1",
       readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
     });
-    const exercise = db
-      .prepare("SELECT id FROM session_exercise WHERE sessionId = ? LIMIT 1")
-      .get(started.sessionId) as { id: string };
-    db.prepare(
-      `INSERT INTO set_log
-       (id, sessionExerciseId, kind, orderIndex, status,
-        recommendedWeightGrams, recommendedRep, restSeconds)
-       VALUES ('warmup-1', ?, 'warmup', 0, 'pending', 10000, 5, 0)`,
-    ).run(exercise.id);
+    const workout = (await getWorkoutDashboardForOwner(DB, "owner-a"))
+      .activeSession;
+    const warmupId = workout?.exercises[0]?.sets.find(
+      (set) => set.kind === "warmup",
+    )?.id;
     await recordSetForOwner(DB, "owner-a", {
       sessionId: started.sessionId,
-      setId: "warmup-1",
+      setId: warmupId ?? "",
       action: "complete",
     });
     expect(
-      db.prepare("SELECT status, rpe FROM set_log WHERE id = 'warmup-1'").get(),
+      db
+        .prepare("SELECT status, rpe FROM set_log WHERE id = ?")
+        .get(warmupId ?? ""),
     ).toEqual({
       status: "completed",
       rpe: null,
@@ -357,7 +779,7 @@ describe("online workout session core", () => {
     await expect(
       recordSetForOwner(DB, "owner-b", {
         sessionId: started.sessionId,
-        setId: "warmup-1",
+        setId: warmupId ?? "",
         action: "undo",
       }),
     ).rejects.toMatchObject({ status: 404 });
@@ -373,7 +795,8 @@ describe("online workout session core", () => {
     });
     const workout = (await getWorkoutDashboardForOwner(DB, "owner-a"))
       .activeSession;
-    const sets = workout?.exercises[0]?.sets ?? [];
+    const sets =
+      workout?.exercises[0]?.sets.filter((set) => set.kind === "work") ?? [];
     await recordSetForOwner(DB, "owner-a", {
       sessionId: started.sessionId,
       setId: sets[0]?.id ?? "",
@@ -408,6 +831,46 @@ describe("online workout session core", () => {
     ).toEqual(currentRest);
   });
 
+  it("keeps another work set REST when a warmup is completed", async () => {
+    const value = fixture();
+    currentDb = value.db;
+    const { db, DB } = value;
+    const started = await startWorkoutForOwner(DB, "owner-a", {
+      dayId: "day-1",
+      readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
+    });
+    const workout = (await getWorkoutDashboardForOwner(DB, "owner-a"))
+      .activeSession;
+    const pressSet = workout?.exercises
+      .find((exercise) => exercise.exerciseId === "exercise-press")
+      ?.sets.find((set) => set.kind === "work");
+    const rowWarmup = workout?.exercises
+      .find((exercise) => exercise.exerciseId === "exercise-row")
+      ?.sets.find((set) => set.kind === "warmup");
+    await recordSetForOwner(DB, "owner-a", {
+      sessionId: started.sessionId,
+      setId: pressSet?.id ?? "",
+      action: "complete",
+      rpe: 8,
+    });
+    const before = (
+      db
+        .prepare("SELECT restEndsAt FROM workout_session WHERE id = ?")
+        .get(started.sessionId) as { restEndsAt: number }
+    ).restEndsAt;
+    await recordSetForOwner(DB, "owner-a", {
+      sessionId: started.sessionId,
+      setId: rowWarmup?.id ?? "",
+      action: "complete",
+    });
+
+    expect(
+      db
+        .prepare("SELECT restEndsAt FROM workout_session WHERE id = ?")
+        .get(started.sessionId),
+    ).toEqual({ restEndsAt: before });
+  });
+
   it("rejects stale undo and old-cycle cancellation before changing data", async () => {
     const value = fixture();
     currentDb = value.db;
@@ -418,7 +881,8 @@ describe("online workout session core", () => {
     });
     const workout = (await getWorkoutDashboardForOwner(DB, "owner-a"))
       .activeSession;
-    const setId = workout?.exercises[0]?.sets[0]?.id ?? "";
+    const setId =
+      workout?.exercises[0]?.sets.find((set) => set.kind === "work")?.id ?? "";
     await recordSetForOwner(DB, "owner-a", {
       sessionId: started.sessionId,
       setId,
@@ -461,7 +925,7 @@ describe("online workout session core", () => {
     ).toEqual({ status: "completed" });
   });
 
-  it("starts a 50-set M3 slot within the D1 Free query limit", async () => {
+  it("starts a 50-set slot with warmups within the D1 Free query limit", async () => {
     let queryCount = 0;
     const value = fixture(() => {
       queryCount += 1;
@@ -495,7 +959,7 @@ describe("online workout session core", () => {
            WHERE se.sessionId = ?`,
         )
         .get(started.sessionId),
-    ).toEqual({ count: 51 });
+    ).toEqual({ count: 55 });
     expect(queryCount).toBeLessThanOrEqual(10);
   });
 
@@ -549,7 +1013,7 @@ describe("online workout session core", () => {
       expect(cancellation).toEqual({ count: 1 });
     } else {
       expect(session.status).toBe("partially-completed");
-      expect(changedSets).toEqual({ count: 3 });
+      expect(changedSets).toEqual({ count: 7 });
       expect(review).toEqual({ count: 1 });
       expect(cancellation).toEqual({ count: 0 });
     }
@@ -599,7 +1063,8 @@ describe("online workout session core", () => {
     });
     const workout = (await getWorkoutDashboardForOwner(value.DB, "owner-a"))
       .activeSession;
-    const setId = workout?.exercises[0]?.sets[0]?.id ?? "";
+    const setId =
+      workout?.exercises[0]?.sets.find((set) => set.kind === "work")?.id ?? "";
 
     queryCount = 0;
     failAt = 3;
@@ -627,6 +1092,21 @@ describe("online workout session core", () => {
       action: "complete",
       rpe: 8,
     });
+    const pendingWarmups =
+      (
+        await getWorkoutDashboardForOwner(value.DB, "owner-a")
+      ).activeSession?.exercises.flatMap((exercise) =>
+        exercise.sets.filter(
+          (set) => set.kind === "warmup" && set.status === "pending",
+        ),
+      ) ?? [];
+    for (const warmup of pendingWarmups) {
+      await recordSetForOwner(value.DB, "owner-a", {
+        sessionId: started.sessionId,
+        setId: warmup.id,
+        action: "complete",
+      });
+    }
     queryCount = 0;
     failAt = 5;
     await expect(
@@ -657,7 +1137,8 @@ describe("online workout session core", () => {
     });
     const workout = (await getWorkoutDashboardForOwner(value.DB, "owner-a"))
       .activeSession;
-    const setId = workout?.exercises[0]?.sets[0]?.id ?? "";
+    const setId =
+      workout?.exercises[0]?.sets.find((set) => set.kind === "work")?.id ?? "";
     await recordSetForOwner(value.DB, "owner-a", {
       sessionId: started.sessionId,
       setId,
@@ -708,7 +1189,8 @@ describe("online workout session core", () => {
     });
     const workout = (await getWorkoutDashboardForOwner(value.DB, "owner-a"))
       .activeSession;
-    const setId = workout?.exercises[0]?.sets[0]?.id ?? "";
+    const setId =
+      workout?.exercises[0]?.sets.find((set) => set.kind === "work")?.id ?? "";
     await recordSetForOwner(value.DB, "owner-a", {
       sessionId: started.sessionId,
       setId,

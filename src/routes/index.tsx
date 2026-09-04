@@ -3,7 +3,8 @@ import { IconCheck } from "@tabler/icons-react";
 import { createFileRoute, redirect, useRouter } from "@tanstack/react-router";
 import { useState } from "react";
 import { WorkoutToday } from "#/components/workout";
-import { weightModes } from "#/domain/cycles";
+import { targetAfterExerciseChange, weightModes } from "#/domain/cycles";
+import { recommendationReasonText } from "#/domain/recommendation";
 import { unwrapServerResponse } from "#/lib/server-response";
 import { getSession } from "#/server/auth-functions";
 import {
@@ -741,12 +742,39 @@ function CycleSetup({
                         aria-describedby={
                           validation.selection ? errorId : undefined
                         }
-                        onChange={(event) =>
+                        onChange={(event) => {
+                          const nextExerciseId = event.target.value;
                           setSelections((current) => ({
                             ...current,
-                            [slot.id]: event.target.value,
-                          }))
-                        }
+                            [slot.id]: nextExerciseId,
+                          }));
+                          const nextTarget = targetAfterExerciseChange({
+                            currentExerciseId: selections[slot.id],
+                            nextExerciseId,
+                            originalExerciseId: slot.selectedExerciseId,
+                            originalTarget: {
+                              weightGrams: Math.round(
+                                slot.target.weightKg * 1000,
+                              ),
+                              rep: slot.target.rep,
+                              targetRpe: slot.target.targetRpe,
+                            },
+                            repMin: slot.repMin,
+                            defaultTargetRpe: slot.targetRpe,
+                          });
+                          if (nextTarget) {
+                            setTargets((current) => ({
+                              ...current,
+                              [slot.id]: {
+                                weightKg: String(nextTarget.weightGrams / 1000),
+                                rep: String(nextTarget.rep),
+                                targetRpe: nextTarget.targetRpe
+                                  ? String(nextTarget.targetRpe)
+                                  : "",
+                              },
+                            }));
+                          }
+                        }}
                       >
                         <option value="">未設定</option>
                         {slot.options.map((exercise) => (
@@ -767,6 +795,40 @@ function CycleSetup({
                     ) : null}
                     {selected ? (
                       <ExerciseEditor key={selected.id} exercise={selected} />
+                    ) : null}
+                    {slot.recommendation && !changed ? (
+                      <div className="mt-3 rounded-lg bg-[var(--surface-2)] p-3 text-sm text-[var(--muted)]">
+                        <p>
+                          推薦理由：
+                          {recommendationReasonText(
+                            slot.recommendation.reasonCode,
+                            slot.recommendation.params,
+                          )}
+                        </p>
+                        {slot.recommendation.previous ? (
+                          <p>
+                            前回実績：
+                            {slot.recommendation.previous.weightGrams / 1000}kg
+                            /{" "}
+                            {slot.recommendation.previous.leftRep !== null &&
+                            slot.recommendation.previous.rightRep !== null
+                              ? `左${slot.recommendation.previous.leftRep}・右${slot.recommendation.previous.rightRep}REP`
+                              : `${slot.recommendation.previous.rep}REP`}
+                            {slot.recommendation.previous.rpe !== null
+                              ? ` / RPE ${slot.recommendation.previous.rpe}`
+                              : ""}
+                          </p>
+                        ) : null}
+                        {slot.recommendation.usedSetIds ? (
+                          <p>
+                            参照セット {slot.recommendation.usedSetIds.length}件
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : changed ? (
+                      <p className="mt-3 text-sm text-[var(--warning)]">
+                        種目が変更されたため、自動提案は適用していません。
+                      </p>
                     ) : null}
                     <div className="mt-5 border-t border-[var(--border)] pt-4">
                       <p className="text-sm font-medium">Week 1目標</p>
@@ -861,7 +923,7 @@ function CycleSetup({
         {submitting ? "確定中…" : "サイクルを確定する"}
       </Button>
       <p className="text-center text-xs text-[var(--muted)]">
-        セッション開始とDay進行はM4で追加します。
+        推薦値は開始前に編集でき、確定した値でセッションを開始します。
       </p>
     </section>
   );

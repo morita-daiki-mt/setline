@@ -1,6 +1,12 @@
 import { createServerFn } from "@tanstack/react-start";
 import type { WeightMode } from "#/domain/cycles";
 import {
+  type HistoricalSet,
+  MAX_RECOMMENDATION_WEIGHT_GRAMS,
+  type RecommendationSnapshot,
+  recommendSet,
+} from "#/domain/recommendation";
+import {
   isWorkoutComplete,
   nextDayOrder,
   type SetStatus,
@@ -45,6 +51,9 @@ type SelectionSnapshot = {
     restMinSeconds: number;
     restMaxSeconds: number;
   };
+  rule: {
+    excludeFromProgression: boolean;
+  } | null;
   day: { id: string; name: string; orderIndex: number };
 };
 
@@ -93,6 +102,11 @@ type SetRow = {
   completedAt: number | null;
   skipReason: string | null;
   skipNote: string | null;
+};
+
+type HistoryRow = HistoricalSet & {
+  sessionStatus: SessionStatus;
+  sessionEndedAt: number | null;
 };
 
 async function runtimeDb() {
@@ -183,12 +197,9 @@ async function loadWorkout(db: D1Database, ownerId: string, sessionId: string) {
         exercise.exerciseSnapshot,
       ),
       slot: parseSnapshot<SelectionSnapshot["slot"]>(exercise.slotSnapshot),
-      recommendation: parseSnapshot<{
-        weightGrams: number;
-        rep: number;
-        targetRpe: number | null;
-        source: string;
-      }>(exercise.recommendationSnapshot),
+      recommendation: parseSnapshot<RecommendationSnapshot>(
+        exercise.recommendationSnapshot,
+      ),
       sets,
     });
   }
@@ -354,10 +365,12 @@ export async function startWorkoutForOwner(
      JOIN exercise_slot es ON es.id = css.slotId
      LEFT JOIN cycle_target ct ON ct.cycleId = css.cycleId
        AND ct.slotId = css.slotId
+       AND ct.approved = 1
        AND ct.week = (
          SELECT MAX(candidate.week) FROM cycle_target candidate
          WHERE candidate.cycleId = css.cycleId
            AND candidate.slotId = css.slotId
+           AND candidate.approved = 1
            AND candidate.week IN (?, 1)
        )
      WHERE css.cycleId = ? AND es.dayId = ?
@@ -378,11 +391,51 @@ export async function startWorkoutForOwner(
     badRequest("The selected day has no approved target");
   }
 
+  const exerciseIds = [
+    ...new Set(selections.map((selection) => selection.exerciseId)),
+  ];
+  const slotIds = [...new Set(selections.map((selection) => selection.slotId))];
+  const comparableHistory = await all<HistoryRow>(
+    db,
+    `SELECT sl.id, ws.id AS sessionId, ws.ownerId, se.exerciseId, se.slotId,
+            ws.status AS sessionStatus, ws.startedAt AS sessionStartedAt,
+            ws.endedAt AS sessionEndedAt,
+            sl.kind, sl.status, sl.orderIndex, sl.actualWeightGrams, sl.actualRep,
+            sl.leftRep, sl.rightRep, sl.rpe, sl.completedAt,
+            CASE WHEN ws.status = 'partially-completed' AND EXISTS (
+              SELECT 1 FROM set_log pain
+              JOIN session_exercise stopped
+                ON stopped.id = pain.sessionExerciseId
+              WHERE stopped.sessionId = ws.id
+                AND pain.status = 'skipped' AND pain.skipReason = 'pain'
+            ) THEN 1 ELSE 0 END AS sessionPainStop,
+            COALESCE(
+              json_extract(se.slotSnapshot, '$.rule.excludeFromProgression'),
+              json_extract(css.snapshot, '$.rule.excludeFromProgression')
+            ) AS excludeFromProgression
+     FROM set_log sl
+     JOIN session_exercise se ON se.id = sl.sessionExerciseId
+     JOIN workout_session ws ON ws.id = se.sessionId
+     LEFT JOIN cycle_slot_selection css
+       ON css.cycleId = ws.cycleId AND css.slotId = se.slotId
+     WHERE ws.ownerId = ?
+       AND ws.status IN ('completed', 'partially-completed')
+       AND sl.status IN ('completed', 'skipped', 'missing')
+       AND sl.kind = 'work'
+       AND se.exerciseId IN (${exerciseIds.map(() => "?").join(", ")})
+       AND se.slotId IN (${slotIds.map(() => "?").join(", ")})
+     ORDER BY COALESCE(ws.endedAt, ws.startedAt) DESC, ws.id DESC,
+              sl.orderIndex DESC, sl.id DESC`,
+    ownerId,
+    ...exerciseIds,
+    ...slotIds,
+  );
+
   const now = Date.now();
   const sessionId = crypto.randomUUID();
   const sessionExercises = [];
   const sets = [];
-  for (const selection of selections) {
+  for (const [selectionIndex, selection] of selections.entries()) {
     if (
       selection.targetWeek === null ||
       selection.weightGrams === null ||
@@ -392,14 +445,41 @@ export async function startWorkoutForOwner(
     }
     const snapshot = parseSnapshot<SelectionSnapshot>(selection.snapshot);
     const sessionExerciseId = crypto.randomUUID();
-    const recommendation = {
+    const recommendationInput = {
+      ownerId,
+      exerciseId: selection.exerciseId,
+      slotId: selection.slotId,
       weightGrams: selection.weightGrams,
-      rep: selection.rep,
+      currentRep: selection.rep,
+      repMin: snapshot.slot.repMin,
+      repMax: snapshot.slot.repMax,
       targetRpe: selection.targetRpe,
+      restSeconds: snapshot.slot.restMaxSeconds,
+      minIncrementGrams: snapshot.exercise.minIncrementGrams,
+      weightMode: snapshot.exercise.weightMode,
+      history: comparableHistory,
+      setCount: snapshot.slot.setCount,
+      isPrimary: selectionIndex === 0,
+    } as const;
+    const calculatedRecommendation = recommendSet(recommendationInput);
+    const recommendation =
+      cycle.currentWeek === 1
+        ? {
+            ...recommendSet({ ...recommendationInput, history: [] }),
+            reasonCode: calculatedRecommendation.reasonCode,
+            params: calculatedRecommendation.params,
+            usedSetIds: calculatedRecommendation.usedSetIds,
+            previous: calculatedRecommendation.previous,
+          }
+        : calculatedRecommendation;
+    const recommendationSnapshot = {
+      ...recommendation,
       source:
-        selection.targetWeek === 1 && cycle.currentWeek > 1
-          ? "week-1-carryover"
-          : "approved-target",
+        cycle.currentWeek === 1
+          ? "approved-target"
+          : selection.targetWeek === 1 && cycle.currentWeek > 1
+            ? "week-1-carryover"
+            : "m5-recommendation",
     };
     sessionExercises.push({
       id: sessionExerciseId,
@@ -408,8 +488,20 @@ export async function startWorkoutForOwner(
       exerciseId: selection.exerciseId,
       orderIndex: snapshot.slot.orderIndex,
       exerciseSnapshot: JSON.stringify(snapshot.exercise),
-      slotSnapshot: JSON.stringify(snapshot.slot),
-      recommendationSnapshot: JSON.stringify(recommendation),
+      slotSnapshot: JSON.stringify({ ...snapshot.slot, rule: snapshot.rule }),
+      recommendationSnapshot: JSON.stringify(recommendationSnapshot),
+    });
+    recommendation.warmup.forEach((warmup, orderIndex) => {
+      sets.push({
+        id: crypto.randomUUID(),
+        sessionExerciseId,
+        kind: "warmup" as const,
+        orderIndex,
+        recommendedWeightGrams: warmup.weightGrams,
+        recommendedRep: warmup.rep,
+        targetRpe: null,
+        restSeconds: 0,
+      });
     });
     for (
       let orderIndex = 0;
@@ -419,9 +511,10 @@ export async function startWorkoutForOwner(
       sets.push({
         id: crypto.randomUUID(),
         sessionExerciseId,
+        kind: "work" as const,
         orderIndex,
-        recommendedWeightGrams: selection.weightGrams,
-        recommendedRep: selection.rep,
+        recommendedWeightGrams: recommendation.weightGrams,
+        recommendedRep: recommendation.reps[orderIndex] ?? recommendation.rep,
         targetRpe: selection.targetRpe,
         restSeconds: snapshot.slot.restMaxSeconds,
       });
@@ -432,9 +525,24 @@ export async function startWorkoutForOwner(
       .prepare(
         `INSERT INTO workout_session
          (id, ownerId, cycleId, dayId, week, status, startedAt, revision)
-         VALUES (?, ?, ?, ?, ?, 'in-progress', ?, 0)`,
+         SELECT ?, ?, ?, ?, ?, 'in-progress', ?, 0
+         WHERE EXISTS (
+           SELECT 1 FROM cycle
+           WHERE id = ? AND ownerId = ? AND status = 'active'
+             AND currentWeek = ?
+         )`,
       )
-      .bind(sessionId, ownerId, cycle.id, day.id, cycle.currentWeek, now),
+      .bind(
+        sessionId,
+        ownerId,
+        cycle.id,
+        day.id,
+        cycle.currentWeek,
+        now,
+        cycle.id,
+        ownerId,
+        cycle.currentWeek,
+      ),
   ];
   const readiness = data.readiness;
   if (
@@ -479,9 +587,10 @@ export async function startWorkoutForOwner(
       .prepare(
         `INSERT INTO set_log
          (id, sessionExerciseId, kind, orderIndex, status,
-          recommendedWeightGrams, recommendedRep, targetRpe, restSeconds)
+         recommendedWeightGrams, recommendedRep, targetRpe, restSeconds)
          SELECT json_extract(value, '$.id'),
-                json_extract(value, '$.sessionExerciseId'), 'work',
+                json_extract(value, '$.sessionExerciseId'),
+                json_extract(value, '$.kind'),
                 json_extract(value, '$.orderIndex'), 'pending',
                 json_extract(value, '$.recommendedWeightGrams'),
                 json_extract(value, '$.recommendedRep'),
@@ -497,6 +606,9 @@ export async function startWorkoutForOwner(
     const message = error instanceof Error ? error.message : String(error);
     if (message.includes("UNIQUE constraint failed")) {
       conflict("The workout could not be started twice");
+    }
+    if (message.includes("FOREIGN KEY constraint failed")) {
+      conflict("The active cycle changed before the workout could start");
     }
     throw error;
   }
@@ -548,12 +660,13 @@ export async function recordSetForOwner(
       sessionStatus: SessionStatus;
       sessionRevision: number;
       exerciseSnapshot: string;
+      recommendationSnapshot: string;
     }
   >(
     db,
     `SELECT sl.*, se.sessionId, ws.status AS sessionStatus,
             ws.revision AS sessionRevision,
-            se.exerciseSnapshot
+            se.exerciseSnapshot, se.recommendationSnapshot
      FROM set_log sl
      JOIN session_exercise se ON se.id = sl.sessionExerciseId
      JOIN workout_session ws ON ws.id = se.sessionId
@@ -677,6 +790,7 @@ export async function recordSetForOwner(
   if (
     weightGrams === null ||
     weightGrams < 0 ||
+    weightGrams > MAX_RECOMMENDATION_WEIGHT_GRAMS ||
     weightGrams % exercise.minIncrementGrams !== 0
   ) {
     badRequest("Weight must match the exercise increment");
@@ -685,9 +799,18 @@ export async function recordSetForOwner(
     badRequest("RPE is required for a work set");
   }
   const unilateral = exercise.weightMode === "unilateral";
+  const recommendation = parseSnapshot<RecommendationSnapshot>(
+    row.recommendationSnapshot,
+  );
   const rep = data.rep ?? row.recommendedRep;
-  const leftRep = data.leftRep ?? row.recommendedRep;
-  const rightRep = data.rightRep ?? row.recommendedRep;
+  const leftRep =
+    data.leftRep ??
+    (row.kind === "work" ? recommendation.leftReps?.[row.orderIndex] : null) ??
+    row.recommendedRep;
+  const rightRep =
+    data.rightRep ??
+    (row.kind === "work" ? recommendation.rightReps?.[row.orderIndex] : null) ??
+    row.recommendedRep;
   if (
     unilateral
       ? !Number.isInteger(leftRep) ||
@@ -702,11 +825,12 @@ export async function recordSetForOwner(
     row.kind === "work" && row.restSeconds > 0
       ? now + row.restSeconds * 1000
       : null;
+  const sessionRestUpdate = row.kind === "work" ? "restEndsAt = ?," : "";
   const operationId = crypto.randomUUID();
   const results = await db.batch([
     db
       .prepare(
-        `UPDATE workout_session SET restEndsAt = ?,
+        `UPDATE workout_session SET ${sessionRestUpdate}
          revision = revision + 1, operationId = ?
          WHERE id = ? AND ownerId = ? AND status = 'in-progress'
            AND revision = ? AND EXISTS (
@@ -717,7 +841,7 @@ export async function recordSetForOwner(
            )`,
       )
       .bind(
-        restEndsAt,
+        ...(row.kind === "work" ? [restEndsAt] : []),
         operationId,
         row.sessionId,
         ownerId,

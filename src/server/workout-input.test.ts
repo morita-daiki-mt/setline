@@ -25,5 +25,11 @@ describe("workout input", () => {
     expect(recordSetInputSchema.safeParse({ ...input, rep: 1.5 }).success).toBe(
       false,
     );
+    for (const rpe of [6, 7, 8, 9, 9.5, 10]) {
+      expect(
+        recordSetInputSchema.safeParse({ ...input, weightKg: 1000, rpe })
+          .success,
+      ).toBe(true);
+    }
   });
 });

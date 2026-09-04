@@ -8,6 +8,7 @@ import {
 } from "./cycle-functions";
 import type { ConfirmCycleInput } from "./cycle-input";
 import { applyMigrations, d1Adapter } from "./d1-test";
+import { updateWorkoutForOwner } from "./workout-functions";
 
 function applyForwardMigration(db: DatabaseSync) {
   db.exec("BEGIN");
@@ -80,6 +81,16 @@ function fixture({ legacyCycle = false }: { legacyCycle?: boolean } = {}) {
   }
   applyForwardMigration(db);
   return { db, DB: d1Adapter(db) };
+}
+
+function withBatchRace(DB: D1Database, beforeBatch: () => void) {
+  return {
+    prepare: DB.prepare,
+    batch: async (statements: unknown) => {
+      beforeBatch();
+      return DB.batch(statements as never);
+    },
+  } as unknown as D1Database;
 }
 
 function input(
@@ -272,6 +283,172 @@ describe("cycle core on a migrated D1 adapter", () => {
     ).rejects.toMatchObject({ status: 400 });
   });
 
+  it("does not inherit an unapproved Week 1 target", async () => {
+    const fixtureDb = fixture();
+    currentDb = fixtureDb.db;
+    const { db, DB } = fixtureDb;
+    const first = await confirmCycleForOwner(
+      DB,
+      "owner-a",
+      input("program-a", "slot-a", "exercise-a1"),
+    );
+    db.prepare(
+      "UPDATE cycle_target SET approved = 0 WHERE cycleId = ? AND slotId = 'slot-a'",
+    ).run(first.cycleId);
+
+    const draft = await makeCycleDraft(DB, "owner-a", "program-a");
+    expect(draft.program?.days[0]?.slots[0]).toMatchObject({
+      selectedExerciseId: "exercise-a1",
+      target: { weightKg: 0, rep: 5 },
+    });
+  });
+
+  it("uses the previous cycle's comparable set for the next Week 1 proposal", async () => {
+    const fixtureDb = fixture();
+    currentDb = fixtureDb.db;
+    const { db, DB } = fixtureDb;
+    db.exec(readFileSync("drizzle/0005_quick_master_chief.sql", "utf8"));
+    db.exec(readFileSync("drizzle/0006_first_morg.sql", "utf8"));
+
+    const first = await confirmCycleForOwner(
+      DB,
+      "owner-a",
+      input("program-a", "slot-a", "exercise-a1"),
+    );
+    db.exec(`
+      INSERT INTO workout_session
+        (id, ownerId, cycleId, dayId, week, status, startedAt, endedAt, revision)
+      VALUES ('history-session', 'owner-a', '${first.cycleId}', 'day-a', 1,
+              'completed', 1, 2, 0);
+      INSERT INTO session_exercise
+        (id, sessionId, slotId, exerciseId, orderIndex, status,
+         exerciseSnapshot, slotSnapshot, recommendationSnapshot)
+      VALUES ('history-exercise', 'history-session', 'slot-a', 'exercise-a1', 0,
+              'completed', '{}', '{"rule":{"excludeFromProgression":false}}', '{}');
+      INSERT INTO set_log
+        (id, sessionExerciseId, kind, orderIndex, status,
+         actualWeightGrams, actualRep, rpe, completedAt)
+      VALUES ('history-set', 'history-exercise', 'work', 0, 'completed',
+              20000, 8, 8, 2);
+      UPDATE cycle SET status = 'completed' WHERE id = '${first.cycleId}';
+    `);
+
+    const draft = await makeCycleDraft(DB, "owner-a", "program-a");
+    const slot = draft.program?.days[0]?.slots[0];
+    expect(slot).toMatchObject({
+      target: { weightKg: 21.25, rep: 5 },
+      recommendation: {
+        reasonCode: "cycle-proposal-from-history",
+        usedSetIds: ["history-set"],
+      },
+    });
+  });
+
+  it("ignores a cancelled partial session in the next cycle proposal", async () => {
+    const fixtureDb = fixture();
+    currentDb = fixtureDb.db;
+    const { db, DB } = fixtureDb;
+    db.exec(readFileSync("drizzle/0005_quick_master_chief.sql", "utf8"));
+    db.exec(readFileSync("drizzle/0006_first_morg.sql", "utf8"));
+
+    const first = await confirmCycleForOwner(
+      DB,
+      "owner-a",
+      input("program-a", "slot-a", "exercise-a1", 20, "cancelled-proposal"),
+    );
+    db.exec(`
+      INSERT INTO workout_session
+        (id, ownerId, cycleId, dayId, week, status, startedAt, endedAt, revision)
+      VALUES ('valid-proposal-session', 'owner-a', '${first.cycleId}', 'day-a',
+              1, 'completed', 10, 11, 0),
+             ('cancelled-proposal-session', 'owner-a', '${first.cycleId}',
+              'day-a', 2, 'partially-completed', 20, 21, 0);
+      INSERT INTO session_exercise
+        (id, sessionId, slotId, exerciseId, orderIndex, status,
+         exerciseSnapshot, slotSnapshot, recommendationSnapshot)
+      VALUES ('valid-proposal-exercise', 'valid-proposal-session', 'slot-a',
+              'exercise-a1', 0, 'completed', '{}', '{}', '{}'),
+             ('cancelled-proposal-exercise', 'cancelled-proposal-session',
+              'slot-a', 'exercise-a1', 0, 'completed', '{}', '{}', '{}');
+      INSERT INTO set_log
+        (id, sessionExerciseId, kind, orderIndex, status,
+         actualWeightGrams, actualRep, rpe, completedAt)
+      VALUES ('valid-proposal-set', 'valid-proposal-exercise', 'work', 0,
+              'completed', 20000, 8, 8, 11),
+             ('cancelled-proposal-set', 'cancelled-proposal-exercise', 'work', 0,
+              'completed', 25000, 8, 8, 21);
+    `);
+    await updateWorkoutForOwner(DB, "owner-a", {
+      sessionId: "cancelled-proposal-session",
+      action: "cancel",
+      note: "誤操作",
+    });
+    db.prepare("UPDATE cycle SET status = 'completed'").run();
+
+    const draft = await makeCycleDraft(DB, "owner-a", "program-a");
+    expect(draft.program?.days[0]?.slots[0]).toMatchObject({
+      target: { weightKg: 21.25 },
+      recommendation: {
+        reasonCode: "cycle-proposal-from-history",
+        usedSetIds: ["valid-proposal-set"],
+      },
+    });
+  });
+
+  it("uses the cycle selection rule when a legacy session lacks the rule", async () => {
+    const fixtureDb = fixture();
+    currentDb = fixtureDb.db;
+    const { db, DB } = fixtureDb;
+    db.exec(readFileSync("drizzle/0005_quick_master_chief.sql", "utf8"));
+    db.exec(readFileSync("drizzle/0006_first_morg.sql", "utf8"));
+
+    const first = await confirmCycleForOwner(
+      DB,
+      "owner-a",
+      input("program-a", "slot-a", "exercise-a1"),
+    );
+    const selection = JSON.parse(
+      (
+        db
+          .prepare(
+            "SELECT snapshot FROM cycle_slot_selection WHERE cycleId = ? AND slotId = 'slot-a'",
+          )
+          .get(first.cycleId) as { snapshot: string }
+      ).snapshot,
+    ) as { rule: unknown };
+    selection.rule = { excludeFromProgression: true };
+    db.prepare(
+      "UPDATE cycle_slot_selection SET snapshot = ? WHERE cycleId = ? AND slotId = 'slot-a'",
+    ).run(JSON.stringify(selection), first.cycleId);
+    db.exec(`
+      INSERT INTO workout_session
+        (id, ownerId, cycleId, dayId, week, status, startedAt, endedAt, revision)
+      VALUES ('legacy-rule-session', 'owner-a', '${first.cycleId}', 'day-a', 1,
+              'completed', 1, 2, 0);
+      INSERT INTO session_exercise
+        (id, sessionId, slotId, exerciseId, orderIndex, status,
+         exerciseSnapshot, slotSnapshot, recommendationSnapshot)
+      VALUES ('legacy-rule-exercise', 'legacy-rule-session', 'slot-a',
+              'exercise-a1', 0, 'completed', '{}', '{}', '{}');
+      INSERT INTO set_log
+        (id, sessionExerciseId, kind, orderIndex, status,
+         actualWeightGrams, actualRep, rpe, completedAt)
+      VALUES ('legacy-rule-set', 'legacy-rule-exercise', 'work', 0,
+              'completed', 20000, 8, 8, 2);
+      UPDATE cycle SET status = 'completed' WHERE id = '${first.cycleId}';
+    `);
+
+    const draft = await makeCycleDraft(DB, "owner-a", "program-a");
+    const slot = draft.program?.days[0]?.slots[0];
+    expect(slot).toMatchObject({
+      target: { weightKg: 20, rep: 5 },
+      recommendation: {
+        reasonCode: "cycle-target-carryover",
+        usedSetIds: [],
+      },
+    });
+  });
+
   it("returns the existing cycle for a sequential retry", async () => {
     const fixtureDb = fixture();
     currentDb = fixtureDb.db;
@@ -321,6 +498,46 @@ describe("cycle core on a migrated D1 adapter", () => {
     expect(db.prepare("SELECT COUNT(*) AS count FROM cycle").get()).toEqual({
       count: 1,
     });
+  });
+
+  it("rolls back cycle confirmation when a workout starts after the precheck", async () => {
+    const fixtureDb = fixture();
+    currentDb = fixtureDb.db;
+    const { db, DB } = fixtureDb;
+    db.exec(readFileSync("drizzle/0005_quick_master_chief.sql", "utf8"));
+    db.exec(readFileSync("drizzle/0006_first_morg.sql", "utf8"));
+
+    const first = await confirmCycleForOwner(
+      DB,
+      "owner-a",
+      input("program-a", "slot-a", "exercise-a1", 20, "race-initial"),
+    );
+    const raceDB = withBatchRace(DB, () => {
+      db.prepare(
+        `INSERT INTO workout_session
+         (id, ownerId, cycleId, dayId, week, status, startedAt, revision)
+         VALUES ('race-session', 'owner-a', ?, 'day-a', 1, 'in-progress', 1, 0)`,
+      ).run(first.cycleId);
+    });
+
+    await expect(
+      confirmCycleForOwner(
+        raceDB,
+        "owner-a",
+        input("program-a", "slot-a", "exercise-a1", 20, "race-confirm"),
+      ),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(
+      db.prepare("SELECT status FROM cycle WHERE id = ?").get(first.cycleId),
+    ).toEqual({ status: "active" });
+    expect(db.prepare("SELECT COUNT(*) AS count FROM cycle").get()).toEqual({
+      count: 1,
+    });
+    expect(
+      db
+        .prepare("SELECT status FROM workout_session WHERE id = 'race-session'")
+        .get(),
+    ).toEqual({ status: "in-progress" });
   });
 
   it("checks 100 unique exercise IDs in D1-sized chunks", async () => {

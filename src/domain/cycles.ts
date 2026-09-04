@@ -53,6 +53,26 @@ export interface CycleTarget {
   targetRpe: number | null;
 }
 
+export function targetAfterExerciseChange({
+  currentExerciseId,
+  nextExerciseId,
+  originalExerciseId,
+  originalTarget,
+  repMin,
+  defaultTargetRpe,
+}: {
+  currentExerciseId: string;
+  nextExerciseId: string;
+  originalExerciseId: string | null;
+  originalTarget: CycleTarget;
+  repMin: number;
+  defaultTargetRpe: number | null;
+}): CycleTarget | null {
+  if (nextExerciseId === currentExerciseId) return null;
+  if (nextExerciseId === originalExerciseId) return { ...originalTarget };
+  return { weightGrams: 0, rep: repMin, targetRpe: defaultTargetRpe };
+}
+
 export function inheritCycleSelection(
   options: readonly Pick<ExerciseSnapshot, "id">[],
   previousExerciseId: string | null | undefined,

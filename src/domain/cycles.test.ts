@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   createSelectionSnapshot,
   inheritCycleSelection,
+  targetAfterExerciseChange,
   validateTarget,
 } from "./cycles";
 
@@ -41,6 +42,29 @@ function insertExercise(
 }
 
 describe("M3 cycle domain and storage boundaries", () => {
+  it("restores the original target after changing A to B and back to A", () => {
+    const slot = {
+      currentExerciseId: "exercise-a",
+      originalExerciseId: "exercise-a",
+      originalTarget: { weightGrams: 20000, rep: 6, targetRpe: 8 },
+      repMin: 5,
+      defaultTargetRpe: 8,
+    };
+    expect(
+      targetAfterExerciseChange({
+        ...slot,
+        nextExerciseId: "exercise-b",
+      }),
+    ).toEqual({ weightGrams: 0, rep: 5, targetRpe: 8 });
+    expect(
+      targetAfterExerciseChange({
+        ...slot,
+        currentExerciseId: "exercise-b",
+        nextExerciseId: "exercise-a",
+      }),
+    ).toEqual(slot.originalTarget);
+  });
+
   it("starts unset, inherits a compatible option, and preserves replacement snapshots", () => {
     expect(inheritCycleSelection([{ id: "exercise-a" }], undefined)).toEqual({
       selectedExerciseId: null,

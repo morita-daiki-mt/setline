@@ -5,6 +5,7 @@ import {
   IconPlayerPlay,
 } from "@tabler/icons-react";
 import { useEffect, useRef, useState } from "react";
+import { recommendationReasonText } from "#/domain/recommendation";
 import { rpeValues, skipReasons } from "#/domain/workouts";
 import { unwrapServerResponse } from "#/lib/server-response";
 import {
@@ -332,6 +333,35 @@ function WorkoutSession({
                 ? ` / 目標RPE ${exercise.recommendation.targetRpe}`
                 : ""}
             </p>
+            {exercise.recommendation.reasonCode ? (
+              <div className="mt-2 text-sm text-[var(--muted)]">
+                <p>
+                  理由：
+                  {recommendationReasonText(
+                    exercise.recommendation.reasonCode,
+                    exercise.recommendation.params,
+                  )}
+                </p>
+                {exercise.recommendation.previous ? (
+                  <p>
+                    前回実績：
+                    {exercise.recommendation.previous.weightGrams / 1000}kg /{" "}
+                    {exercise.recommendation.previous.leftRep !== null &&
+                    exercise.recommendation.previous.rightRep !== null
+                      ? `左${exercise.recommendation.previous.leftRep}・右${exercise.recommendation.previous.rightRep}REP`
+                      : `${exercise.recommendation.previous.rep}REP`}
+                    {exercise.recommendation.previous.rpe !== null
+                      ? ` / RPE ${exercise.recommendation.previous.rpe}`
+                      : ""}
+                  </p>
+                ) : null}
+                {exercise.recommendation.usedSetIds ? (
+                  <p>
+                    参照セット {exercise.recommendation.usedSetIds.length}件
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
             <div className="mt-4 grid gap-3">
               {exercise.sets.map((set) => (
                 <SetEditor
@@ -369,13 +399,34 @@ function SetEditor({
     String((set.actualWeightGrams ?? set.recommendedWeightGrams ?? 0) / 1000),
   );
   const [rep, setRep] = useState(
-    String(set.actualRep ?? set.recommendedRep ?? 0),
+    String(
+      set.actualRep ??
+        (set.kind === "work"
+          ? exercise.recommendation.reps?.[set.orderIndex]
+          : null) ??
+        set.recommendedRep ??
+        0,
+    ),
   );
   const [leftRep, setLeftRep] = useState(
-    String(set.leftRep ?? set.recommendedRep ?? 0),
+    String(
+      set.leftRep ??
+        (set.kind === "work"
+          ? exercise.recommendation.leftReps?.[set.orderIndex]
+          : null) ??
+        set.recommendedRep ??
+        0,
+    ),
   );
   const [rightRep, setRightRep] = useState(
-    String(set.rightRep ?? set.recommendedRep ?? 0),
+    String(
+      set.rightRep ??
+        (set.kind === "work"
+          ? exercise.recommendation.rightReps?.[set.orderIndex]
+          : null) ??
+        set.recommendedRep ??
+        0,
+    ),
   );
   const [skipReason, setSkipReason] =
     useState<(typeof skipReasons)[number]>("time");
@@ -526,8 +577,12 @@ function SetEditor({
           </div>
         </div>
       ) : (
-        <Button className="mt-4" onPress={() => save("complete")}>
-          完了
+        <Button
+          className="mt-4"
+          aria-label={`${exercise.exercise.name} ${exercise.slot.name} ウォームアップ段階 ${set.orderIndex + 1} 重量 ${weight}kg ${rep}REPで完了`}
+          onPress={() => save("complete")}
+        >
+          完了（ウォームアップ {set.orderIndex + 1}）
         </Button>
       )}
       <div className="mt-4 grid gap-2 sm:grid-cols-[1fr_1fr_auto]">

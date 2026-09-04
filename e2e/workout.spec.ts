@@ -83,12 +83,27 @@ test("runs online workout state transitions", async ({
   await expect(page.getByLabel("休憩タイマー")).toBeVisible();
   await page.getByRole("button", { name: "Undo" }).click();
   await rpeButton.first().click();
+  const warmupButtons = page
+    .locator("fieldset")
+    .filter({ hasText: "ウォームアップ" })
+    .getByRole("button", {
+      name: /ウォームアップ段階 \d+ 重量 .*kg .*REPで完了/,
+    });
+  for (let index = 3; index > 0; index -= 1) {
+    await expect(warmupButtons).toHaveCount(index);
+    await warmupButtons.first().click();
+    await expect(warmupButtons).toHaveCount(index - 1);
+  }
   await page.getByRole("button", { name: "一時中断" }).click();
   await expect(
     page.getByText("一時中断中です。再開するとセットを記録できます。"),
   ).toBeVisible();
   await page.getByRole("button", { name: "再開" }).click();
-  await page.getByRole("button", { name: "完了", exact: true }).click();
+  const completeButton = page
+    .getByLabel("セッション操作")
+    .getByRole("button", { name: "完了", exact: true });
+  await expect(completeButton).toBeEnabled();
+  await completeButton.click();
 
   await expect(
     page.getByRole("heading", { name: "Week 2 のトレーニング" }),

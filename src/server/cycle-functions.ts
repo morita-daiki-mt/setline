@@ -8,6 +8,11 @@ import {
   type SlotSnapshot,
   validateTarget,
 } from "#/domain/cycles";
+import {
+  type HistoricalSet,
+  type Recommendation,
+  recommendNextCycleTarget,
+} from "#/domain/recommendation";
 import { ownerMiddleware } from "./authorization";
 import {
   type ConfirmCycleInput,
@@ -85,6 +90,11 @@ type PreviousSelectionRow = {
   targetRpe: number | null;
 };
 
+type CycleHistoryRow = HistoricalSet & {
+  sessionStatus: string;
+  sessionEndedAt: number | null;
+};
+
 type LoadedRule = RuleSnapshot | null;
 
 type LoadedSlot = SlotSnapshot & {
@@ -141,6 +151,7 @@ type CycleDraft = {
           rep: number;
           targetRpe: number | null;
         };
+        recommendation: Recommendation | null;
       }>;
     }>;
   } | null;
@@ -391,6 +402,27 @@ async function activeCycle(db: D1Database, ownerId: string) {
   );
 }
 
+async function activeWorkoutSession(
+  db: D1Database,
+  ownerId: string,
+): Promise<{ tableAvailable: boolean; id: string | null }> {
+  try {
+    const row = await first<{ id: string }>(
+      db,
+      `SELECT id FROM workout_session
+       WHERE ownerId = ? AND status IN ('in-progress', 'paused')
+       LIMIT 1`,
+      ownerId,
+    );
+    return { tableAvailable: true, id: row?.id ?? null };
+  } catch (error) {
+    if (error instanceof Error && /no such table/i.test(error.message)) {
+      return { tableAvailable: false, id: null };
+    }
+    throw error;
+  }
+}
+
 async function previousSelections(
   db: D1Database,
   ownerId: string,
@@ -405,11 +437,58 @@ async function previousSelections(
      LEFT JOIN cycle_target ct
        ON ct.cycleId = css.cycleId
       AND ct.slotId = css.slotId
+      AND ct.approved = 1
       AND ct.week = 1
      WHERE css.cycleId = ? AND c.ownerId = ?`,
     cycleId,
     ownerId,
   );
+}
+
+async function previousCycleHistory(
+  db: D1Database,
+  ownerId: string,
+  cycleId: string,
+) {
+  try {
+    return await all<CycleHistoryRow>(
+      db,
+      `SELECT sl.id, ws.id AS sessionId, ws.ownerId, se.exerciseId, se.slotId,
+              ws.status AS sessionStatus, ws.startedAt AS sessionStartedAt,
+              ws.endedAt AS sessionEndedAt,
+              sl.kind, sl.status, sl.orderIndex, sl.actualWeightGrams, sl.actualRep,
+              sl.leftRep, sl.rightRep, sl.rpe, sl.completedAt,
+              CASE WHEN ws.status = 'partially-completed' AND EXISTS (
+                SELECT 1 FROM set_log pain
+                JOIN session_exercise stopped
+                  ON stopped.id = pain.sessionExerciseId
+                WHERE stopped.sessionId = ws.id
+                  AND pain.status = 'skipped' AND pain.skipReason = 'pain'
+              ) THEN 1 ELSE 0 END AS sessionPainStop,
+              COALESCE(
+                json_extract(se.slotSnapshot, '$.rule.excludeFromProgression'),
+                json_extract(css.snapshot, '$.rule.excludeFromProgression')
+              ) AS excludeFromProgression
+       FROM set_log sl
+       JOIN session_exercise se ON se.id = sl.sessionExerciseId
+       JOIN workout_session ws ON ws.id = se.sessionId
+       LEFT JOIN cycle_slot_selection css
+         ON css.cycleId = ws.cycleId AND css.slotId = se.slotId
+       WHERE ws.ownerId = ? AND ws.cycleId = ?
+         AND ws.status IN ('completed', 'partially-completed')
+         AND sl.status IN ('completed', 'skipped', 'missing')
+         AND sl.kind = 'work'
+       ORDER BY COALESCE(ws.endedAt, ws.startedAt) DESC, ws.id DESC,
+                sl.orderIndex DESC, sl.id DESC`,
+      ownerId,
+      cycleId,
+    );
+  } catch (error) {
+    if (error instanceof Error && /no such table/i.test(error.message)) {
+      return [];
+    }
+    throw error;
+  }
 }
 
 export async function makeCycleDraft(
@@ -441,6 +520,9 @@ export async function makeCycleDraft(
   const priorRows = previous
     ? await previousSelections(db, ownerId, previous.id)
     : [];
+  const priorHistory = previous
+    ? await previousCycleHistory(db, ownerId, previous.id)
+    : [];
   const priorBySlot = new Map(priorRows.map((row) => [row.slotId, row]));
   const exerciseById = new Map(
     exercises.map((exercise) => [exercise.id, exercise]),
@@ -467,6 +549,33 @@ export async function makeCycleDraft(
               const selectedExercise = selectedExerciseId
                 ? exerciseById.get(selectedExerciseId)
                 : undefined;
+              const inheritedTarget = {
+                weightGrams:
+                  inherited && prior?.weightGrams !== null
+                    ? (prior?.weightGrams ?? 0)
+                    : 0,
+                rep: inherited ? (prior?.rep ?? slot.repMin) : slot.repMin,
+                targetRpe: inherited
+                  ? (prior?.targetRpe ?? slot.targetRpe)
+                  : slot.targetRpe,
+              };
+              const recommendation =
+                inherited && selectedExercise
+                  ? recommendNextCycleTarget({
+                      ownerId,
+                      exerciseId: selectedExercise.id,
+                      slotId: slot.id,
+                      current: inheritedTarget,
+                      repMin: slot.repMin,
+                      repMax: slot.repMax,
+                      restSeconds: slot.restMaxSeconds,
+                      minIncrementGrams: selectedExercise.minIncrementGrams,
+                      weightMode: selectedExercise.weightMode,
+                      history: priorHistory,
+                      setCount: slot.setCount,
+                      isPrimary: slot.orderIndex === 0,
+                    })
+                  : null;
               return {
                 id: slot.id,
                 orderIndex: slot.orderIndex,
@@ -486,17 +595,13 @@ export async function makeCycleDraft(
                 inherited,
                 target: {
                   weightKg:
-                    inherited &&
-                    selectedExercise &&
-                    prior?.weightGrams !== null &&
-                    prior?.weightGrams !== undefined
-                      ? prior.weightGrams / 1000
-                      : 0,
-                  rep: inherited ? (prior?.rep ?? slot.repMin) : slot.repMin,
-                  targetRpe: inherited
-                    ? (prior?.targetRpe ?? slot.targetRpe)
-                    : slot.targetRpe,
+                    (recommendation?.weightGrams ??
+                      inheritedTarget.weightGrams) / 1000,
+                  rep: recommendation?.rep ?? inheritedTarget.rep,
+                  targetRpe:
+                    recommendation?.targetRpe ?? inheritedTarget.targetRpe,
                 },
+                recommendation,
               };
             }),
           })),
@@ -744,6 +849,14 @@ export async function confirmCycleForOwner(
     badRequest("Every program slot must have exactly one selection");
   }
 
+  const activeWorkout = await activeWorkoutSession(DB, ownerId);
+  if (activeWorkout.id) {
+    throw new Response(
+      "An active workout session must be completed before confirming a cycle",
+      { status: 409 },
+    );
+  }
+
   const now = Date.now();
   const [latest, active] = await Promise.all([
     latestCycle(DB, ownerId),
@@ -756,8 +869,20 @@ export async function confirmCycleForOwner(
         DB.prepare(
           `UPDATE cycle
            SET status = 'completed'
-           WHERE id = ? AND ownerId = ? AND status = 'active'`,
-        ).bind(active.id, ownerId),
+           WHERE id = ? AND ownerId = ? AND status = 'active'
+           ${
+             activeWorkout.tableAvailable
+               ? `AND NOT EXISTS (
+                    SELECT 1 FROM workout_session
+                    WHERE ownerId = ? AND status IN ('in-progress', 'paused')
+                  )`
+               : ""
+           }`,
+        ).bind(
+          ...(activeWorkout.tableAvailable
+            ? [active.id, ownerId, ownerId]
+            : [active.id, ownerId]),
+        ),
       ]
     : [];
   statements.push(
