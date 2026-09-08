@@ -3,6 +3,7 @@ import tailwindcss from "@tailwindcss/vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import viteReact from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
+import { VitePWA } from "vite-plugin-pwa";
 
 export default defineConfig({
   resolve: { tsconfigPaths: true },
@@ -10,11 +11,44 @@ export default defineConfig({
     cloudflare({
       viteEnvironment: { name: "ssr" },
       ...(process.env.SETLINE_E2E === "1"
-        ? { persistState: { path: "/tmp/setline-e2e" } }
+        ? { persistState: { path: "/tmp/setline-e2e" }, inspectorPort: false }
         : {}),
     }),
     tailwindcss(),
-    tanstackStart({ server: { entry: "./server.ts" } }),
+    tanstackStart({
+      server: { entry: "./server.ts" },
+      client: { entry: "./client.tsx" },
+    }),
     viteReact(),
+    VitePWA({
+      injectRegister: false,
+      outDir: "dist/client",
+      strategies: "injectManifest",
+      includeAssets: ["icon.svg", "icon-180.png", "offline.html"],
+      manifest: {
+        name: "Setline",
+        short_name: "Setline",
+        description: "トレーニングセッションを記録するオフラインPWA",
+        start_url: "/",
+        display: "standalone",
+        background_color: "#090a0b",
+        theme_color: "#090a0b",
+        lang: "ja",
+        icons: [
+          {
+            src: "/icon-180.png",
+            sizes: "180x180",
+            type: "image/png",
+            purpose: "any",
+          },
+          {
+            src: "/icon.svg",
+            sizes: "any",
+            type: "image/svg+xml",
+            purpose: "any maskable",
+          },
+        ],
+      },
+    }),
   ],
 });

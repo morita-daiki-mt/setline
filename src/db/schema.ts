@@ -402,3 +402,84 @@ export const tombstone = sqliteTable("tombstone", {
   cancelReason: text().notNull(),
   restoredAt: integer({ mode: "timestamp_ms" }),
 });
+
+export const device = sqliteTable(
+  "device",
+  {
+    id: text().primaryKey(),
+    ownerId: text()
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    name: text().notNull(),
+    lastSyncedAt: integer({ mode: "timestamp_ms" }),
+    createdAt: integer({ mode: "timestamp_ms" }).notNull(),
+    updatedAt: integer({ mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [index("device_ownerId_idx").on(table.ownerId)],
+);
+
+export const sessionLease = sqliteTable(
+  "session_lease",
+  {
+    sessionId: text()
+      .primaryKey()
+      .references(() => workoutSession.id, { onDelete: "cascade" }),
+    deviceId: text()
+      .notNull()
+      .references(() => device.id, { onDelete: "restrict" }),
+    revision: integer().notNull(),
+    updatedAt: integer({ mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [index("session_lease_device_idx").on(table.deviceId)],
+);
+
+export const syncMutation = sqliteTable(
+  "sync_mutation",
+  {
+    clientMutationId: text().primaryKey(),
+    ownerId: text()
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    deviceId: text()
+      .notNull()
+      .references(() => device.id, { onDelete: "restrict" }),
+    entityType: text().notNull(),
+    entityId: text().notNull(),
+    operation: text().notNull(),
+    baseRevision: integer().notNull(),
+    occurredAt: integer({ mode: "timestamp_ms" }).notNull(),
+    status: text().notNull().default("applied"),
+    payload: text().notNull(),
+    result: text(),
+    createdAt: integer({ mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [
+    index("sync_mutation_owner_occurred_idx").on(
+      table.ownerId,
+      table.occurredAt,
+    ),
+    index("sync_mutation_entity_idx").on(table.entityType, table.entityId),
+  ],
+);
+
+export const syncConflict = sqliteTable(
+  "sync_conflict",
+  {
+    id: text().primaryKey(),
+    clientMutationId: text()
+      .notNull()
+      .references(() => syncMutation.clientMutationId, { onDelete: "cascade" })
+      .unique(),
+    ownerId: text()
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    serverSnapshot: text().notNull(),
+    clientPayload: text().notNull(),
+    status: text().notNull().default("unresolved"),
+    createdAt: integer({ mode: "timestamp_ms" }).notNull(),
+    resolvedAt: integer({ mode: "timestamp_ms" }),
+  },
+  (table) => [
+    index("sync_conflict_owner_status_idx").on(table.ownerId, table.status),
+  ],
+);

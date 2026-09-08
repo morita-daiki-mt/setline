@@ -1,6 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 
 const port = process.env.PLAYWRIGHT_PORT ?? "3000";
+const usePreview = process.env.PLAYWRIGHT_USE_PREVIEW === "1";
 
 export default defineConfig({
   testDir: "./e2e",
@@ -21,8 +22,14 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: `pnpm exec vite dev --port ${port}`,
-    env: { ...process.env, SETLINE_E2E: "1" },
+    command: usePreview
+      ? `pnpm build && pnpm preview --host 127.0.0.1 --port ${port}`
+      : `pnpm exec vite dev --port ${port}`,
+    env: {
+      ...process.env,
+      SETLINE_E2E: "1",
+      WRANGLER_WRITE_LOGS: "false",
+    },
     url: `http://localhost:${port}`,
     reuseExistingServer: false,
   },

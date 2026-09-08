@@ -12,7 +12,7 @@
   "scripts": {
     "dev": "vite dev --port 3000",
     "generate-routes": "tsr generate",
-    "build": "vite build",
+    "build": "vite build && node scripts/generate-pwa-sw.mjs",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "format": "biome format --write .",
@@ -34,6 +34,7 @@
     "@tanstack/react-router": "^1.170.32",
     "@tanstack/react-start": "^1.168.49",
     "better-auth": "^1.7.2",
+    "dexie": "^4.4.5",
     "drizzle-orm": "^0.45.2",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
@@ -52,6 +53,7 @@
     "drizzle-kit": "^0.31.10",
     "typescript": "^6.0.2",
     "vite": "^8.0.0",
+    "vite-plugin-pwa": "^1.3.0",
     "vitest": "^4.1.11",
     "wrangler": "^4.127.1"
   }

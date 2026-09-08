@@ -1,11 +1,19 @@
 import { Button } from "@heroui/react";
 import { IconCheck } from "@tabler/icons-react";
 import { createFileRoute, redirect, useRouter } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { WorkoutToday } from "#/components/workout";
 import { targetAfterExerciseChange, weightModes } from "#/domain/cycles";
 import { recommendationReasonText } from "#/domain/recommendation";
 import { unwrapServerResponse } from "#/lib/server-response";
+import {
+  type CachedDashboard,
+  clearOfflineData,
+  getCachedOwnerId,
+  getDeviceIdentity,
+  loadCachedDashboard,
+  saveDashboard,
+} from "#/offline/indexed-db";
 import { getSession } from "#/server/auth-functions";
 import {
   confirmCycle,
@@ -13,6 +21,7 @@ import {
   createProgram,
   manageExercise,
 } from "#/server/cycle-functions";
+import { getOfflineBootstrap } from "#/server/offline-functions";
 import { getWorkoutDashboard } from "#/server/workout-functions";
 
 function localDate() {
@@ -28,18 +37,51 @@ export const Route = createFileRoute("/")({
         : undefined,
   }),
   beforeLoad: async () => {
-    const session = await getSession();
-    if (!session)
-      throw redirect({ to: "/login", search: { error: undefined } });
-    return session;
+    try {
+      const session = await getSession();
+      if (!session) {
+        await clearOfflineData();
+        throw redirect({ to: "/login", search: { error: undefined } });
+      }
+      return session;
+    } catch (error) {
+      const ownerId = await getCachedOwnerId();
+      if (ownerId && (await loadCachedDashboard(ownerId))) {
+        return { user: { id: ownerId, name: "オフライン" } };
+      }
+      throw error;
+    }
   },
   loaderDeps: ({ search }) => ({ programId: search.programId }),
-  loader: async ({ deps }) => {
-    const dashboard = unwrapServerResponse(
-      await getWorkoutDashboard({ data: {} }),
-    );
+  loader: async ({ deps, context }) => {
+    const ownerId = context.user.id;
+    const identity = await getDeviceIdentity(ownerId);
+    let dashboard: CachedDashboard;
+    let offline = false;
+    try {
+      const bootstrap = identity
+        ? unwrapServerResponse(
+            await getOfflineBootstrap({
+              data: { deviceId: identity.id, deviceName: identity.name },
+            }),
+          )
+        : null;
+      dashboard = bootstrap
+        ? {
+            ...bootstrap.dashboard,
+            offlineStartTemplate: bootstrap.startTemplate,
+          }
+        : unwrapServerResponse(await getWorkoutDashboard({ data: {} }));
+      await saveDashboard(dashboard, ownerId);
+      dashboard = (await loadCachedDashboard(ownerId)) ?? dashboard;
+    } catch (error) {
+      const cached = await loadCachedDashboard(ownerId);
+      if (!cached) throw error;
+      dashboard = cached;
+      offline = true;
+    }
     const draft =
-      dashboard.activeSession || dashboard.cycle
+      dashboard.activeSession || dashboard.cycle || offline
         ? null
         : unwrapServerResponse(await createCycleDraft({ data: deps }));
     return {
@@ -122,11 +164,16 @@ function targetValidation(
 
 function Today() {
   const { draft, dashboard } = Route.useLoaderData();
+  const { user } = Route.useRouteContext();
   const router = useRouter();
+  useEffect(() => {
+    void router.invalidate();
+  }, [router]);
   const search = Route.useSearch();
   const workout = (
     <WorkoutToday
       dashboard={dashboard}
+      ownerId={user.id}
       onChanged={() => void router.invalidate()}
     />
   );

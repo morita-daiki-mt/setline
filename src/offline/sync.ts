@@ -1,0 +1,168 @@
+import { unwrapServerResponse } from "#/lib/server-response";
+import type { OfflineStartTemplate } from "#/server/offline-functions";
+import { syncMutations } from "#/server/offline-functions";
+import {
+  type CachedDashboard,
+  type CachedWorkout,
+  getDeviceIdentity,
+  getOfflineDatabase,
+  listOutbox,
+  type OfflineConflict,
+  type OfflineMutation,
+  queueOfflineMutation,
+  removeOutboxMutation,
+  saveDashboard,
+  saveOfflineConflict,
+} from "./indexed-db";
+
+type SyncListener = () => void;
+
+let flushPromise: Promise<void> | null = null;
+let syncError = "";
+const listeners = new Set<SyncListener>();
+
+function notify() {
+  for (const listener of listeners) listener();
+}
+
+export function subscribeSync(listener: SyncListener) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function getSyncError() {
+  return syncError;
+}
+
+export function isSyncing() {
+  return flushPromise !== null;
+}
+
+export function isBrowserOnline() {
+  return typeof navigator !== "undefined" && navigator.onLine;
+}
+
+export async function queueAndFlush(
+  mutation: OfflineMutation,
+  seedSession?: CachedWorkout,
+) {
+  await queueOfflineMutation(mutation, seedSession);
+  syncError = "";
+  notify();
+  if (isBrowserOnline()) await flushOutbox();
+}
+
+export async function startOfflineWorkout(
+  dashboard: CachedDashboard,
+  template: OfflineStartTemplate,
+  readiness: {
+    bodyWeightKg: number | null;
+    sleep: number | null;
+    fatigue: number | null;
+  },
+) {
+  const identity = await getDeviceIdentity();
+  if (!identity) throw new Error("Offline storage is unavailable");
+  await saveDashboard(
+    { ...dashboard, offlineStartTemplate: template },
+    identity.ownerId,
+  );
+  const occurredAt = new Date().toISOString();
+  const session = { ...template, startedAt: Date.parse(occurredAt) };
+  const mutation: OfflineMutation = {
+    clientMutationId: crypto.randomUUID(),
+    deviceId: identity.id,
+    entityType: "workout",
+    entityId: template.id,
+    operation: "start-workout",
+    baseRevision: 0,
+    occurredAt,
+    payload: {
+      dayId: template.dayId,
+      sessionId: template.id,
+      sessionExerciseIds: template.exercises.map((exercise) => exercise.id),
+      setIds: template.exercises.flatMap((exercise) =>
+        exercise.sets.map((set) => set.id),
+      ),
+      readiness,
+    },
+  };
+  await queueAndFlush(mutation, session as CachedWorkout);
+  return { ...dashboard, activeSession: session };
+}
+
+export async function flushOutbox() {
+  if (!isBrowserOnline() || flushPromise) return flushPromise ?? undefined;
+  flushPromise = (async () => {
+    const identity = await getDeviceIdentity();
+    if (!identity) return;
+    try {
+      while (true) {
+        const mutations = (await listOutbox()).slice(0, 100);
+        if (mutations.length === 0) break;
+        const response = unwrapServerResponse(
+          await syncMutations({
+            data: {
+              deviceId: identity.id,
+              deviceName: identity.name,
+              mutations,
+            },
+          }),
+        );
+        let blocked = false;
+        for (const result of response.results) {
+          if (result.status === "applied") {
+            await removeOutboxMutation(result.clientMutationId);
+          } else if (result.status === "conflict") {
+            const conflict: OfflineConflict = {
+              id: result.clientMutationId,
+              clientMutationId: result.clientMutationId,
+              entityId: result.entityId,
+              message: result.message ?? "同期で競合しました",
+              serverSnapshot: result.serverSnapshot ?? null,
+              clientPayload:
+                mutations.find(
+                  (row) => row.clientMutationId === result.clientMutationId,
+                )?.payload ?? null,
+              createdAt: Date.now(),
+            };
+            await saveOfflineConflict(conflict);
+            blocked = true;
+          } else {
+            blocked = true;
+          }
+        }
+        if (blocked) break;
+      }
+      syncError = "";
+    } catch {
+      syncError = "同期に失敗しました。通信を確認して再試行してください。";
+    } finally {
+      notify();
+    }
+  })().finally(() => {
+    flushPromise = null;
+    notify();
+  });
+  notify();
+  return flushPromise;
+}
+
+export function startSyncListeners() {
+  if (typeof window === "undefined") return () => {};
+  const flush = () => void flushOutbox();
+  const visibility = () => {
+    if (document.visibilityState === "visible") flush();
+  };
+  window.addEventListener("online", flush);
+  document.addEventListener("visibilitychange", visibility);
+  flush();
+  return () => {
+    window.removeEventListener("online", flush);
+    document.removeEventListener("visibilitychange", visibility);
+  };
+}
+
+export async function hasOfflineStorage() {
+  return getOfflineDatabase() !== null;
+}

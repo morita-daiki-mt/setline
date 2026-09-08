@@ -8,14 +8,11 @@ import { useEffect, useRef, useState } from "react";
 import { recommendationReasonText } from "#/domain/recommendation";
 import { rpeValues, skipReasons } from "#/domain/workouts";
 import { unwrapServerResponse } from "#/lib/server-response";
-import {
-  type getWorkoutDashboard,
-  recordSet,
-  startWorkout,
-  updateWorkout,
-} from "#/server/workout-functions";
+import { type CachedDashboard, getDeviceIdentity } from "#/offline/indexed-db";
+import { queueAndFlush, startOfflineWorkout } from "#/offline/sync";
+import { getOfflineBootstrap } from "#/server/offline-functions";
 
-type Dashboard = Awaited<ReturnType<typeof getWorkoutDashboard>>;
+type Dashboard = CachedDashboard;
 type Workout = NonNullable<Dashboard["activeSession"]>;
 type WorkoutSet = Workout["exercises"][number]["sets"][number];
 
@@ -53,9 +50,11 @@ function playRestSound() {
 
 export function WorkoutToday({
   dashboard,
+  ownerId,
   onChanged,
 }: {
   dashboard: Dashboard;
+  ownerId: string;
   onChanged: () => void;
 }) {
   if (dashboard.activeSession) {
@@ -66,6 +65,8 @@ export function WorkoutToday({
   if (dashboard.cycle) {
     return (
       <WorkoutStart
+        dashboard={dashboard}
+        ownerId={ownerId}
         cycle={dashboard.cycle}
         recentSession={dashboard.recentSession}
         onChanged={onChanged}
@@ -78,10 +79,14 @@ export function WorkoutToday({
 }
 
 function WorkoutStart({
+  dashboard,
+  ownerId,
   cycle,
   recentSession,
   onChanged,
 }: {
+  dashboard: Dashboard;
+  ownerId: string;
   cycle: NonNullable<Dashboard["cycle"]>;
   recentSession: Dashboard["recentSession"];
   onChanged: () => void;
@@ -101,18 +106,25 @@ function WorkoutStart({
     setSaving(true);
     setError("");
     try {
-      unwrapServerResponse(
-        await startWorkout({
-          data: {
-            dayId,
-            readiness: {
-              bodyWeightKg: bodyWeight ? Number(bodyWeight) : null,
-              sleep: sleep ? Number(sleep) : null,
-              fatigue: fatigue ? Number(fatigue) : null,
-            },
-          },
-        }),
-      );
+      const readiness = {
+        bodyWeightKg: bodyWeight ? Number(bodyWeight) : null,
+        sleep: sleep ? Number(sleep) : null,
+        fatigue: fatigue ? Number(fatigue) : null,
+      };
+      const identity = await getDeviceIdentity(ownerId);
+      if (!identity) throw new Error("Offline storage is unavailable");
+      let template = dashboard.offlineStartTemplate;
+      if ((!template || template.dayId !== dayId) && navigator.onLine) {
+        template = unwrapServerResponse(
+          await getOfflineBootstrap({
+            data: { deviceId: identity.id, deviceName: identity.name, dayId },
+          }),
+        ).startTemplate;
+      }
+      if (!template || template.dayId !== dayId) {
+        throw new Error("Start template is unavailable");
+      }
+      await startOfflineWorkout(dashboard, template, readiness);
       onChanged();
     } catch {
       setError(
@@ -220,15 +232,22 @@ function RecentSession({
   async function change() {
     setError("");
     try {
-      unwrapServerResponse(
-        await updateWorkout({
-          data: {
-            sessionId: session.id,
-            action: session.status === "cancelled" ? "restore" : "cancel",
-            note: session.status === "cancelled" ? null : reason,
-          },
-        }),
-      );
+      const identity = await getDeviceIdentity();
+      if (!identity) throw new Error("Offline storage is unavailable");
+      await queueAndFlush({
+        clientMutationId: crypto.randomUUID(),
+        deviceId: identity.id,
+        entityType: "workout",
+        entityId: session.id,
+        operation: "update-workout",
+        baseRevision: session.revision,
+        occurredAt: new Date().toISOString(),
+        payload: {
+          sessionId: session.id,
+          action: session.status === "cancelled" ? "restore" : "cancel",
+          note: session.status === "cancelled" ? null : reason,
+        },
+      });
       onChanged();
     } catch {
       setError("セッションを更新できませんでした。");
@@ -283,6 +302,11 @@ function WorkoutSession({
   return (
     <section
       className="mx-auto flex w-full max-w-4xl flex-col gap-5"
+      data-session-active={
+        workout.status === "in-progress" || workout.status === "paused"
+          ? "true"
+          : "false"
+      }
       onKeyDownCapture={armRestAudio}
       onPointerDownCapture={armRestAudio}
     >
@@ -440,22 +464,29 @@ function SetEditor({
     setBusy(true);
     setError("");
     try {
-      unwrapServerResponse(
-        await recordSet({
-          data: {
-            sessionId: workout.id,
-            setId: set.id,
-            action,
-            weightKg: Number(weight),
-            rep: unilateral ? null : Number(rep),
-            leftRep: unilateral ? Number(leftRep) : null,
-            rightRep: unilateral ? Number(rightRep) : null,
-            rpe: (rpe ?? null) as 6 | 7 | 8 | 9 | 9.5 | 10 | null,
-            skipReason: action === "skip" ? skipReason : null,
-            skipNote: action === "skip" ? skipNote || null : null,
-          },
-        }),
-      );
+      const identity = await getDeviceIdentity();
+      if (!identity) throw new Error("Offline storage is unavailable");
+      await queueAndFlush({
+        clientMutationId: crypto.randomUUID(),
+        deviceId: identity.id,
+        entityType: "set",
+        entityId: set.id,
+        operation: "record-set",
+        baseRevision: workout.revision,
+        occurredAt: new Date().toISOString(),
+        payload: {
+          sessionId: workout.id,
+          setId: set.id,
+          action,
+          weightKg: Number(weight),
+          rep: unilateral ? null : Number(rep),
+          leftRep: unilateral ? Number(leftRep) : null,
+          rightRep: unilateral ? Number(rightRep) : null,
+          rpe: (rpe ?? null) as 6 | 7 | 8 | 9 | 9.5 | 10 | null,
+          skipReason: action === "skip" ? skipReason : null,
+          skipNote: action === "skip" ? skipNote || null : null,
+        },
+      });
       onChanged();
     } catch {
       setError("セットを保存できませんでした。入力値を確認してください。");
@@ -672,11 +703,18 @@ function RestTimer({
   ) {
     setError("");
     try {
-      unwrapServerResponse(
-        await updateWorkout({
-          data: { sessionId: workout.id, action, restDeltaSeconds },
-        }),
-      );
+      const identity = await getDeviceIdentity();
+      if (!identity) throw new Error("Offline storage is unavailable");
+      await queueAndFlush({
+        clientMutationId: crypto.randomUUID(),
+        deviceId: identity.id,
+        entityType: "workout",
+        entityId: workout.id,
+        operation: "update-workout",
+        baseRevision: workout.revision,
+        occurredAt: new Date().toISOString(),
+        payload: { sessionId: workout.id, action, restDeltaSeconds },
+      });
       onChanged();
     } catch {
       setError(
@@ -763,17 +801,24 @@ function WorkoutActions({
   ) {
     setError("");
     try {
-      unwrapServerResponse(
-        await updateWorkout({
-          data: {
-            sessionId: workout.id,
-            action,
-            reason: action === "partial" ? reason : null,
-            quickReview: quickReview || null,
-            note: action === "cancel" ? cancelReason : note || null,
-          },
-        }),
-      );
+      const identity = await getDeviceIdentity();
+      if (!identity) throw new Error("Offline storage is unavailable");
+      await queueAndFlush({
+        clientMutationId: crypto.randomUUID(),
+        deviceId: identity.id,
+        entityType: "workout",
+        entityId: workout.id,
+        operation: "update-workout",
+        baseRevision: workout.revision,
+        occurredAt: new Date().toISOString(),
+        payload: {
+          sessionId: workout.id,
+          action,
+          reason: action === "partial" ? reason : null,
+          quickReview: quickReview || null,
+          note: action === "cancel" ? cancelReason : note || null,
+        },
+      });
       onChanged();
     } catch {
       setError(

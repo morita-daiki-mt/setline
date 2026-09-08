@@ -20,6 +20,7 @@ GUIDEの執筆と推敲では、次の文章Skillを併用します。
 - [M3: 種目、プログラム、サイクル](M3_PROGRAMS_AND_CYCLES.md)
 - [M4: セッションのオンライン版](M4_ONLINE_WORKOUT_SESSIONS.md)
 - [M5: 推薦エンジン](M5_RECOMMENDATION_ENGINE.md)
+- [M6: オフラインPWA](M6_OFFLINE_PWA.md)
 
 ## 命名規則
 

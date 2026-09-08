@@ -9,6 +9,7 @@ TODOは作業状況を素早く確認する文書なので、説明文向けの 
 
 ## Active
 
+- [M6: オフラインPWA](M6_OFFLINE_PWA_TODO.md)
 - [M5: 推薦エンジン](M5_RECOMMENDATION_ENGINE_TODO.md)
 - [M4: セッションのオンライン版](M4_ONLINE_WORKOUT_SESSIONS_TODO.md)
 

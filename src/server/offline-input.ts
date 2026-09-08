@@ -1,0 +1,57 @@
+import { z } from "zod";
+import {
+  recordSetInputSchema,
+  startWorkoutInputSchema,
+  updateWorkoutInputSchema,
+} from "./workout-input";
+
+const mutationEnvelopeSchema = z
+  .object({
+    clientMutationId: z.string().uuid(),
+    deviceId: z.string().uuid(),
+    entityType: z.enum(["workout", "set"]),
+    entityId: z.string().uuid(),
+    operation: z.enum(["start-workout", "record-set", "update-workout"]),
+    baseRevision: z.number().int().nonnegative(),
+    occurredAt: z.string().datetime({ offset: true }),
+    payload: z.unknown(),
+  })
+  .strict();
+
+export const syncMutationsInputSchema = z
+  .object({
+    deviceId: z.string().uuid(),
+    deviceName: z.string().trim().min(1).max(100),
+    mutations: z.array(mutationEnvelopeSchema).max(100),
+  })
+  .strict();
+
+export const transferSessionLeaseInputSchema = z
+  .object({
+    sessionId: z.string().trim().min(1),
+    sourceDeviceId: z.string().uuid(),
+    targetDeviceId: z.string().uuid(),
+    targetDeviceName: z.string().trim().min(1).max(100),
+    expectedRevision: z.number().int().nonnegative(),
+  })
+  .strict();
+
+export const offlineBootstrapInputSchema = z
+  .object({
+    dayId: z.string().trim().min(1).optional(),
+    deviceId: z.string().uuid(),
+    deviceName: z.string().trim().min(1).max(100),
+  })
+  .strict();
+
+export const syncPayloadSchemas = {
+  "start-workout": startWorkoutInputSchema,
+  "record-set": recordSetInputSchema,
+  "update-workout": updateWorkoutInputSchema,
+} as const;
+
+export type SyncMutationsInput = z.output<typeof syncMutationsInputSchema>;
+export type SyncMutation = SyncMutationsInput["mutations"][number];
+export type TransferSessionLeaseInput = z.output<
+  typeof transferSessionLeaseInputSchema
+>;

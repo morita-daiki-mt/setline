@@ -2,6 +2,11 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { applyMigrations, d1Adapter } from "./d1-test";
 import {
+  getOfflineBootstrapForOwner,
+  syncMutationsForOwner,
+  transferSessionLeaseForOwner,
+} from "./offline-functions";
+import {
   getWorkoutDashboardForOwner,
   recordSetForOwner,
   startWorkoutForOwner,
@@ -16,6 +21,7 @@ const migrations = [
   "0004_round_pet_avengers",
   "0005_quick_master_chief",
   "0006_first_morg",
+  "0007_overconfident_nova",
 ];
 
 function selectionSnapshot({
@@ -1214,5 +1220,335 @@ describe("online workout session core", () => {
 
     expect(result.restEndsAt).toBeGreaterThanOrEqual(before + 30000);
     expect(result.restEndsAt).toBeLessThanOrEqual(Date.now() + 30000);
+  });
+
+  it("synchronizes a set idempotently and stores stale revisions as conflicts", async () => {
+    const value = fixture();
+    currentDb = value.db;
+    const started = await startWorkoutForOwner(value.DB, "owner-a", {
+      dayId: "day-1",
+      readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
+    });
+    const workout = (await getWorkoutDashboardForOwner(value.DB, "owner-a"))
+      .activeSession;
+    const set = workout?.exercises[0]?.sets.find(
+      (item) => item.kind === "work",
+    );
+    expect(set).toBeDefined();
+    const deviceId = "00000000-0000-4000-8000-000000000001";
+    const mutation = {
+      clientMutationId: "00000000-0000-4000-8000-000000000011",
+      deviceId,
+      entityType: "set" as const,
+      entityId: set?.id ?? "",
+      operation: "record-set" as const,
+      baseRevision: 0,
+      occurredAt: new Date().toISOString(),
+      payload: {
+        sessionId: started.sessionId,
+        setId: set?.id ?? "",
+        action: "complete" as const,
+        weightKg: null,
+        rep: null,
+        leftRep: null,
+        rightRep: null,
+        rpe: 8 as const,
+        skipReason: null,
+        skipNote: null,
+      },
+    };
+    const firstSync = await syncMutationsForOwner(value.DB, "owner-a", {
+      deviceId,
+      deviceName: "Test browser",
+      mutations: [mutation],
+    });
+    expect(firstSync.results[0]).toMatchObject({
+      clientMutationId: mutation.clientMutationId,
+      status: "applied",
+      revision: 1,
+    });
+    const duplicate = await syncMutationsForOwner(value.DB, "owner-a", {
+      deviceId,
+      deviceName: "Test browser",
+      mutations: [mutation],
+    });
+    expect(duplicate.results[0]).toMatchObject({ status: "applied" });
+    expect(
+      value.db
+        .prepare("SELECT revision FROM workout_session WHERE id = ?")
+        .get(started.sessionId),
+    ).toEqual({ revision: 1 });
+
+    value.db
+      .prepare(
+        "UPDATE sync_mutation SET status = 'processing', result = NULL WHERE clientMutationId = ?",
+      )
+      .run(mutation.clientMutationId);
+    const recovered = await syncMutationsForOwner(value.DB, "owner-a", {
+      deviceId,
+      deviceName: "Test browser",
+      mutations: [mutation],
+    });
+    expect(recovered.results[0]).toMatchObject({
+      status: "applied",
+      revision: 1,
+    });
+    await expect(
+      updateWorkoutForOwner(value.DB, "owner-a", {
+        sessionId: started.sessionId,
+        action: "pause",
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+
+    const stale = {
+      ...mutation,
+      clientMutationId: "00000000-0000-4000-8000-000000000012",
+    };
+    const following = {
+      ...mutation,
+      clientMutationId: "00000000-0000-4000-8000-000000000013",
+      baseRevision: 1,
+      payload: { ...mutation.payload, action: "undo" as const },
+    };
+    const conflicted = await syncMutationsForOwner(value.DB, "owner-a", {
+      deviceId,
+      deviceName: "Test browser",
+      mutations: [stale, following],
+    });
+    expect(conflicted.results).toHaveLength(1);
+    expect(conflicted.results[0]).toMatchObject({ status: "conflict" });
+    expect(
+      value.db.prepare("SELECT COUNT(*) AS count FROM sync_conflict").get(),
+    ).toEqual({ count: 1 });
+    expect(
+      value.db
+        .prepare(
+          "SELECT COUNT(*) AS count FROM sync_mutation WHERE clientMutationId = ?",
+        )
+        .get(following.clientMutationId),
+    ).toEqual({ count: 0 });
+  });
+
+  it("keeps transient sync failures retryable instead of recording conflicts", async () => {
+    const value = fixture();
+    currentDb = value.db;
+    const started = await startWorkoutForOwner(value.DB, "owner-a", {
+      dayId: "day-1",
+      readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
+    });
+    const workout = (await getWorkoutDashboardForOwner(value.DB, "owner-a"))
+      .activeSession;
+    const set = workout?.exercises[0]?.sets.find(
+      (item) => item.kind === "work",
+    );
+    value.db
+      .prepare(
+        "UPDATE session_exercise SET exerciseSnapshot = '{' WHERE id = ?",
+      )
+      .run(set?.sessionExerciseId ?? "");
+    const deviceId = "00000000-0000-4000-8000-000000000041";
+    const clientMutationId = "00000000-0000-4000-8000-000000000042";
+    await expect(
+      syncMutationsForOwner(value.DB, "owner-a", {
+        deviceId,
+        deviceName: "Test browser",
+        mutations: [
+          {
+            clientMutationId,
+            deviceId,
+            entityType: "set",
+            entityId: set?.id ?? "",
+            operation: "record-set",
+            baseRevision: 0,
+            occurredAt: new Date().toISOString(),
+            payload: {
+              sessionId: started.sessionId,
+              setId: set?.id ?? "",
+              action: "complete",
+              rpe: 8,
+            },
+          },
+        ],
+      }),
+    ).rejects.toBeInstanceOf(SyntaxError);
+    expect(
+      value.db
+        .prepare("SELECT status FROM sync_mutation WHERE clientMutationId = ?")
+        .get(clientMutationId),
+    ).toEqual({ status: "processing" });
+    expect(
+      value.db.prepare("SELECT COUNT(*) AS count FROM sync_conflict").get(),
+    ).toEqual({ count: 0 });
+  });
+
+  it("moves a lease only at the expected synchronized revision", async () => {
+    const value = fixture();
+    currentDb = value.db;
+    const started = await startWorkoutForOwner(value.DB, "owner-a", {
+      dayId: "day-1",
+      readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
+    });
+    const workout = (await getWorkoutDashboardForOwner(value.DB, "owner-a"))
+      .activeSession;
+    const set = workout?.exercises[0]?.sets.find(
+      (item) => item.kind === "work",
+    );
+    expect(set).toBeDefined();
+    const sourceDeviceId = "00000000-0000-4000-8000-000000000021";
+    await syncMutationsForOwner(value.DB, "owner-a", {
+      deviceId: sourceDeviceId,
+      deviceName: "Old browser",
+      mutations: [
+        {
+          clientMutationId: "00000000-0000-4000-8000-000000000022",
+          deviceId: sourceDeviceId,
+          entityType: "set",
+          entityId: set?.id ?? "",
+          operation: "record-set",
+          baseRevision: 0,
+          occurredAt: new Date().toISOString(),
+          payload: {
+            sessionId: started.sessionId,
+            setId: set?.id ?? "",
+            action: "complete",
+            rpe: 8,
+          },
+        },
+      ],
+    });
+    const targetDeviceId = "00000000-0000-4000-8000-000000000023";
+    await expect(
+      transferSessionLeaseForOwner(value.DB, "owner-a", {
+        sessionId: started.sessionId,
+        sourceDeviceId,
+        targetDeviceId,
+        targetDeviceName: "New browser",
+        expectedRevision: 1,
+      }),
+    ).resolves.toEqual({ sessionId: started.sessionId, revision: 2 });
+    expect(
+      value.db
+        .prepare(
+          "SELECT deviceId, revision FROM session_lease WHERE sessionId = ?",
+        )
+        .get(started.sessionId),
+    ).toEqual({ deviceId: targetDeviceId, revision: 2 });
+    await expect(
+      transferSessionLeaseForOwner(value.DB, "owner-a", {
+        sessionId: started.sessionId,
+        sourceDeviceId,
+        targetDeviceId,
+        targetDeviceName: "New browser",
+        expectedRevision: 1,
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+  });
+
+  it("includes an offline start template in the owner-scoped bootstrap", async () => {
+    const value = fixture();
+    currentDb = value.db;
+    const bootstrap = await getOfflineBootstrapForOwner(
+      value.DB,
+      "owner-a",
+      "00000000-0000-4000-8000-000000000031",
+      "Test browser",
+    );
+    expect(bootstrap.startTemplate).toMatchObject({
+      dayId: "day-1",
+      week: 1,
+      revision: 0,
+    });
+    expect(bootstrap.startTemplate?.exercises[0]?.sets.length).toBeGreaterThan(
+      0,
+    );
+    const selected = await getOfflineBootstrapForOwner(
+      value.DB,
+      "owner-a",
+      "00000000-0000-4000-8000-000000000031",
+      "Test browser",
+      "day-2",
+    );
+    expect(selected.startTemplate?.dayId).toBe("day-2");
+  });
+
+  it("creates an offline-started session and lease in the same batch", async () => {
+    const value = fixture();
+    currentDb = value.db;
+    const deviceId = "00000000-0000-4000-8000-000000000051";
+    const bootstrap = await getOfflineBootstrapForOwner(
+      value.DB,
+      "owner-a",
+      deviceId,
+      "Test browser",
+    );
+    const template = bootstrap.startTemplate;
+    expect(template).not.toBeNull();
+    const clientMutationId = "00000000-0000-4000-8000-000000000052";
+    const occurredAt = "2026-09-04T01:02:03.000Z";
+    let checkedCommit = false;
+    const checkedDb = {
+      prepare: value.DB.prepare.bind(value.DB),
+      batch: async (statements: D1PreparedStatement[]) => {
+        const results = await value.DB.batch(statements);
+        const created = value.db
+          .prepare("SELECT id FROM workout_session WHERE id = ?")
+          .get(template?.id ?? "");
+        if (created) {
+          expect(
+            value.db
+              .prepare(
+                "SELECT status FROM sync_mutation WHERE clientMutationId = ?",
+              )
+              .get(clientMutationId),
+          ).toEqual({ status: "applied" });
+          checkedCommit = true;
+        }
+        return results;
+      },
+    } as D1Database;
+    const result = await syncMutationsForOwner(checkedDb, "owner-a", {
+      deviceId,
+      deviceName: "Test browser",
+      mutations: [
+        {
+          clientMutationId,
+          deviceId,
+          entityType: "workout",
+          entityId: template?.id ?? "",
+          operation: "start-workout",
+          baseRevision: 0,
+          occurredAt,
+          payload: {
+            dayId: template?.dayId ?? "",
+            sessionId: template?.id,
+            sessionExerciseIds: template?.exercises.map((item) => item.id),
+            setIds: template?.exercises.flatMap((item) =>
+              item.sets.map((set) => set.id),
+            ),
+            readiness: {
+              bodyWeightKg: null,
+              sleep: null,
+              fatigue: null,
+            },
+          },
+        },
+      ],
+    });
+    expect(result.results[0]).toMatchObject({ status: "applied", revision: 0 });
+    expect(checkedCommit).toBe(true);
+    expect(
+      value.db
+        .prepare(
+          `SELECT ws.operationId, ws.startedAt, sl.deviceId, sl.revision
+           FROM workout_session ws JOIN session_lease sl ON sl.sessionId = ws.id
+           WHERE ws.id = ?`,
+        )
+        .get(template?.id ?? ""),
+    ).toEqual({
+      operationId: clientMutationId,
+      startedAt: Date.parse(occurredAt),
+      deviceId,
+      revision: 0,
+    });
   });
 });

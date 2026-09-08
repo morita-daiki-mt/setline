@@ -15,11 +15,8 @@ import { ownerMiddleware } from "./authorization";
 import { kgToGrams } from "./cycle-input";
 import {
   type RecordSetInput,
-  recordSetInputSchema,
   type StartWorkoutInput,
-  startWorkoutInputSchema,
   type UpdateWorkoutInput,
-  updateWorkoutInputSchema,
   workoutDashboardInputSchema,
 } from "./workout-input";
 
@@ -30,7 +27,48 @@ type SessionStatus =
   | "partially-completed"
   | "cancelled";
 
-type SelectionSnapshot = {
+type SyncContext = {
+  deviceId: string;
+  operationId: string;
+  occurredAt: number;
+};
+
+async function commitWorkoutBatch(
+  db: D1Database,
+  sync: SyncContext | undefined,
+  statements: D1PreparedStatement[],
+) {
+  if (sync) {
+    statements.push(
+      db
+        .prepare(`UPDATE sync_mutation SET status = 'applied', result = (
+        SELECT json_object('revision', revision) FROM workout_session
+        WHERE operationId = ? AND ownerId = sync_mutation.ownerId
+      ) WHERE clientMutationId = ? AND status = 'processing' AND EXISTS (
+        SELECT 1 FROM workout_session
+        WHERE operationId = ? AND ownerId = sync_mutation.ownerId
+      )`)
+        .bind(sync.operationId, sync.operationId, sync.operationId),
+      db
+        .prepare(`UPDATE session_lease SET revision = (
+        SELECT revision FROM workout_session WHERE id = session_lease.sessionId
+      ), updatedAt = ? WHERE deviceId = ? AND sessionId IN (
+        SELECT id FROM workout_session WHERE operationId = ?
+      )`)
+        .bind(Date.now(), sync.deviceId, sync.operationId),
+      db
+        .prepare(`UPDATE device SET lastSyncedAt = ?, updatedAt = ?
+        WHERE id = ? AND EXISTS (
+          SELECT 1 FROM sync_mutation WHERE clientMutationId = ?
+            AND ownerId = device.ownerId AND status = 'applied'
+        )`)
+        .bind(Date.now(), Date.now(), sync.deviceId, sync.operationId),
+    );
+  }
+  return db.batch(statements);
+}
+
+export type SelectionSnapshot = {
   exercise: {
     id: string;
     name: string;
@@ -165,7 +203,11 @@ async function ownedSession(
   return row;
 }
 
-async function loadWorkout(db: D1Database, ownerId: string, sessionId: string) {
+export async function loadWorkout(
+  db: D1Database,
+  ownerId: string,
+  sessionId: string,
+) {
   const session = await ownedSession(db, ownerId, sessionId);
   const exercises = await all<SessionExerciseRow>(
     db,
@@ -240,13 +282,14 @@ export async function getWorkoutDashboardForOwner(
   );
   const recentSession = await first<{
     id: string;
+    revision: number;
     status: SessionStatus;
     dayName: string;
     week: number;
     endedAt: number | null;
   }>(
     db,
-    `SELECT ws.id, ws.status, pd.name AS dayName, ws.week, ws.endedAt
+    `SELECT ws.id, ws.revision, ws.status, pd.name AS dayName, ws.week, ws.endedAt
      FROM workout_session ws JOIN program_day pd ON pd.id = ws.dayId
      WHERE ws.ownerId = ? AND ws.status IN ('completed', 'partially-completed', 'cancelled')
      ORDER BY COALESCE(ws.endedAt, ws.startedAt) DESC, ws.id DESC LIMIT 1`,
@@ -310,6 +353,7 @@ export async function startWorkoutForOwner(
   db: D1Database,
   ownerId: string,
   data: StartWorkoutInput,
+  sync?: { deviceId: string; operationId: string; occurredAt: number },
 ) {
   const active = await first<{ id: string }>(
     db,
@@ -431,10 +475,12 @@ export async function startWorkoutForOwner(
     ...slotIds,
   );
 
-  const now = Date.now();
-  const sessionId = crypto.randomUUID();
+  const now = sync?.occurredAt ?? Date.now();
+  const sessionId = data.sessionId ?? crypto.randomUUID();
+  const operationId = sync?.operationId ?? crypto.randomUUID();
   const sessionExercises = [];
   const sets = [];
+  let setIdIndex = 0;
   for (const [selectionIndex, selection] of selections.entries()) {
     if (
       selection.targetWeek === null ||
@@ -444,7 +490,8 @@ export async function startWorkoutForOwner(
       continue;
     }
     const snapshot = parseSnapshot<SelectionSnapshot>(selection.snapshot);
-    const sessionExerciseId = crypto.randomUUID();
+    const sessionExerciseId =
+      data.sessionExerciseIds?.[selectionIndex] ?? crypto.randomUUID();
     const recommendationInput = {
       ownerId,
       exerciseId: selection.exerciseId,
@@ -493,7 +540,7 @@ export async function startWorkoutForOwner(
     });
     recommendation.warmup.forEach((warmup, orderIndex) => {
       sets.push({
-        id: crypto.randomUUID(),
+        id: data.setIds?.[setIdIndex] ?? crypto.randomUUID(),
         sessionExerciseId,
         kind: "warmup" as const,
         orderIndex,
@@ -502,6 +549,7 @@ export async function startWorkoutForOwner(
         targetRpe: null,
         restSeconds: 0,
       });
+      setIdIndex += 1;
     });
     for (
       let orderIndex = 0;
@@ -509,7 +557,7 @@ export async function startWorkoutForOwner(
       orderIndex += 1
     ) {
       sets.push({
-        id: crypto.randomUUID(),
+        id: data.setIds?.[setIdIndex] ?? crypto.randomUUID(),
         sessionExerciseId,
         kind: "work" as const,
         orderIndex,
@@ -518,14 +566,27 @@ export async function startWorkoutForOwner(
         targetRpe: selection.targetRpe,
         restSeconds: snapshot.slot.restMaxSeconds,
       });
+      setIdIndex += 1;
     }
+  }
+  if (
+    (data.sessionExerciseIds &&
+      (data.sessionExerciseIds.length !== sessionExercises.length ||
+        new Set(data.sessionExerciseIds).size !==
+          data.sessionExerciseIds.length)) ||
+    (data.setIds &&
+      (data.setIds.length !== sets.length ||
+        new Set(data.setIds).size !== data.setIds.length))
+  ) {
+    badRequest("The workout snapshot IDs are invalid");
   }
   const statements = [
     db
       .prepare(
         `INSERT INTO workout_session
-         (id, ownerId, cycleId, dayId, week, status, startedAt, revision)
-         SELECT ?, ?, ?, ?, ?, 'in-progress', ?, 0
+         (id, ownerId, cycleId, dayId, week, status, startedAt, revision,
+          operationId)
+         SELECT ?, ?, ?, ?, ?, 'in-progress', ?, 0, ?
          WHERE EXISTS (
            SELECT 1 FROM cycle
            WHERE id = ? AND ownerId = ? AND status = 'active'
@@ -539,6 +600,7 @@ export async function startWorkoutForOwner(
         day.id,
         cycle.currentWeek,
         now,
+        operationId,
         cycle.id,
         ownerId,
         cycle.currentWeek,
@@ -600,8 +662,19 @@ export async function startWorkoutForOwner(
       )
       .bind(JSON.stringify(sets)),
   );
+  if (sync) {
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO session_lease (sessionId, deviceId, revision, updatedAt)
+           SELECT id, ?, revision, ? FROM workout_session
+           WHERE id = ? AND ownerId = ? AND operationId = ?`,
+        )
+        .bind(sync.deviceId, now, sessionId, ownerId, operationId),
+    );
+  }
   try {
-    await db.batch(statements);
+    await commitWorkoutBatch(db, sync, statements);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (message.includes("UNIQUE constraint failed")) {
@@ -653,6 +726,7 @@ export async function recordSetForOwner(
   db: D1Database,
   ownerId: string,
   data: RecordSetInput,
+  sync?: { deviceId: string; operationId: string; occurredAt: number },
 ) {
   const row = await first<
     SetRow & {
@@ -676,15 +750,32 @@ export async function recordSetForOwner(
     ownerId,
   );
   if (!row) notFound("Set not found");
+  const lease = await first<{ deviceId: string }>(
+    db,
+    `SELECT sl.deviceId FROM session_lease sl
+     JOIN workout_session ws ON ws.id = sl.sessionId
+     WHERE sl.sessionId = ? AND ws.ownerId = ?`,
+    row.sessionId,
+    ownerId,
+  );
+  if (lease && lease.deviceId !== sync?.deviceId) {
+    conflict("The workout is being edited on another device");
+  }
+  if (
+    data.expectedRevision !== undefined &&
+    data.expectedRevision !== row.sessionRevision
+  ) {
+    conflict("The workout revision has changed");
+  }
   if (row.sessionStatus !== "in-progress") {
     conflict("The workout must be in progress");
   }
 
-  const now = Date.now();
+  const now = sync?.occurredAt ?? Date.now();
   if (data.action === "undo") {
     if (row.status === "pending") badRequest("The set is already pending");
-    const operationId = crypto.randomUUID();
-    const results = await db.batch([
+    const operationId = sync?.operationId ?? crypto.randomUUID();
+    const results = await commitWorkoutBatch(db, sync, [
       db
         .prepare(
           `UPDATE workout_session SET restEndsAt = CASE
@@ -735,8 +826,8 @@ export async function recordSetForOwner(
     if (data.skipReason === "other" && !data.skipNote) {
       badRequest("A note is required for the other skip reason");
     }
-    const operationId = crypto.randomUUID();
-    const results = await db.batch([
+    const operationId = sync?.operationId ?? crypto.randomUUID();
+    const results = await commitWorkoutBatch(db, sync, [
       db
         .prepare(
           `UPDATE workout_session SET revision = revision + 1, operationId = ?
@@ -826,8 +917,8 @@ export async function recordSetForOwner(
       ? now + row.restSeconds * 1000
       : null;
   const sessionRestUpdate = row.kind === "work" ? "restEndsAt = ?," : "";
-  const operationId = crypto.randomUUID();
-  const results = await db.batch([
+  const operationId = sync?.operationId ?? crypto.randomUUID();
+  const results = await commitWorkoutBatch(db, sync, [
     db
       .prepare(
         `UPDATE workout_session SET ${sessionRestUpdate}
@@ -939,9 +1030,27 @@ export async function updateWorkoutForOwner(
   db: D1Database,
   ownerId: string,
   data: UpdateWorkoutInput,
+  sync?: { deviceId: string; operationId: string; occurredAt: number },
 ) {
   const session = await ownedSession(db, ownerId, data.sessionId);
-  const now = Date.now();
+  const lease = await first<{ deviceId: string }>(
+    db,
+    `SELECT sl.deviceId FROM session_lease sl
+     JOIN workout_session ws ON ws.id = sl.sessionId
+     WHERE sl.sessionId = ? AND ws.ownerId = ?`,
+    session.id,
+    ownerId,
+  );
+  if (lease && lease.deviceId !== sync?.deviceId) {
+    conflict("The workout is being edited on another device");
+  }
+  if (
+    data.expectedRevision !== undefined &&
+    data.expectedRevision !== session.revision
+  ) {
+    conflict("The workout revision has changed");
+  }
+  const now = sync?.occurredAt ?? Date.now();
 
   if (data.action === "adjust-rest" || data.action === "end-rest") {
     if (session.status !== "in-progress")
@@ -958,7 +1067,7 @@ export async function updateWorkoutForOwner(
               (data.restDeltaSeconds ?? 0) * 1000,
           );
     const nextRevision = session.revision + 1;
-    const operationId = crypto.randomUUID();
+    const operationId = sync?.operationId ?? crypto.randomUUID();
     const statements = [
       db
         .prepare(
@@ -990,7 +1099,7 @@ export async function updateWorkoutForOwner(
           .bind(restEndsAt, session.restEndsAt, session.id, operationId),
       );
     }
-    const results = await db.batch(statements);
+    const results = await commitWorkoutBatch(db, sync, statements);
     if (!results[0]?.meta.changes) conflict("Workout status has changed");
     return { status: session.status, restEndsAt };
   }
@@ -999,22 +1108,23 @@ export async function updateWorkoutForOwner(
     const expected = data.action === "pause" ? "in-progress" : "paused";
     const next = data.action === "pause" ? "paused" : "in-progress";
     if (session.status !== expected) conflict("Workout status has changed");
-    const result = await db
-      .prepare(
-        `UPDATE workout_session SET status = ?, restEndsAt = NULL,
+    const [result] = await commitWorkoutBatch(db, sync, [
+      db
+        .prepare(
+          `UPDATE workout_session SET status = ?, restEndsAt = NULL,
          revision = revision + 1, operationId = ?
          WHERE id = ? AND ownerId = ? AND status = ? AND revision = ?`,
-      )
-      .bind(
-        next,
-        crypto.randomUUID(),
-        session.id,
-        ownerId,
-        expected,
-        session.revision,
-      )
-      .run();
-    if (!result.meta.changes) conflict("Workout status has changed");
+        )
+        .bind(
+          next,
+          sync?.operationId ?? crypto.randomUUID(),
+          session.id,
+          ownerId,
+          expected,
+          session.revision,
+        ),
+    ]);
+    if (!result?.meta.changes) conflict("Workout status has changed");
     return { status: next, restEndsAt: null };
   }
 
@@ -1033,10 +1143,10 @@ export async function updateWorkoutForOwner(
       conflict("An older cycle cannot be cancelled while another is active");
     }
     const nextRevision = session.revision + 1;
-    const operationId = crypto.randomUUID();
+    const operationId = sync?.operationId ?? crypto.randomUUID();
     let results: D1Result[];
     try {
-      results = await db.batch([
+      results = await commitWorkoutBatch(db, sync, [
         db
           .prepare(
             `UPDATE workout_session SET status = 'cancelled', restEndsAt = NULL,
@@ -1078,6 +1188,14 @@ export async function updateWorkoutForOwner(
             operationId,
           ),
         recalculateCycleStatement(db, session.cycleId, session.id, operationId),
+        db
+          .prepare(
+            `DELETE FROM session_lease WHERE sessionId = ? AND EXISTS (
+               SELECT 1 FROM workout_session
+               WHERE id = ? AND ownerId = ? AND operationId = ?
+             )`,
+          )
+          .bind(session.id, session.id, ownerId, operationId),
       ]);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -1099,9 +1217,9 @@ export async function updateWorkoutForOwner(
     );
     if (!tombstone) badRequest("Cancellation record is missing");
     const nextRevision = session.revision + 1;
-    const operationId = crypto.randomUUID();
+    const operationId = sync?.operationId ?? crypto.randomUUID();
     try {
-      const results = await db.batch([
+      const results = await commitWorkoutBatch(db, sync, [
         db
           .prepare(
             `UPDATE workout_session SET status = ?, revision = ?,
@@ -1169,7 +1287,7 @@ export async function updateWorkoutForOwner(
   const status =
     data.action === "partial" ? "partially-completed" : "completed";
   const nextRevision = session.revision + 1;
-  const operationId = crypto.randomUUID();
+  const operationId = sync?.operationId ?? crypto.randomUUID();
   const statements = [
     db
       .prepare(
@@ -1242,8 +1360,16 @@ export async function updateWorkoutForOwner(
         operationId,
       ),
     recalculateCycleStatement(db, session.cycleId, session.id, operationId),
+    db
+      .prepare(
+        `DELETE FROM session_lease WHERE sessionId = ? AND EXISTS (
+           SELECT 1 FROM workout_session
+           WHERE id = ? AND ownerId = ? AND operationId = ?
+         )`,
+      )
+      .bind(session.id, session.id, ownerId, operationId),
   );
-  const results = await db.batch(statements);
+  const results = await commitWorkoutBatch(db, sync, statements);
   if (!results[0]?.meta.changes) {
     conflict("The workout or set status has changed");
   }
@@ -1256,28 +1382,4 @@ export const getWorkoutDashboard = createServerFn({ method: "GET" })
   .handler(async ({ context }) => {
     const db = await runtimeDb();
     return getWorkoutDashboardForOwner(db, context.ownerId);
-  });
-
-export const startWorkout = createServerFn({ method: "POST" })
-  .middleware([ownerMiddleware])
-  .validator(startWorkoutInputSchema)
-  .handler(async ({ data, context }) => {
-    const db = await runtimeDb();
-    return startWorkoutForOwner(db, context.ownerId, data);
-  });
-
-export const recordSet = createServerFn({ method: "POST" })
-  .middleware([ownerMiddleware])
-  .validator(recordSetInputSchema)
-  .handler(async ({ data, context }) => {
-    const db = await runtimeDb();
-    return recordSetForOwner(db, context.ownerId, data);
-  });
-
-export const updateWorkout = createServerFn({ method: "POST" })
-  .middleware([ownerMiddleware])
-  .validator(updateWorkoutInputSchema)
-  .handler(async ({ data, context }) => {
-    const db = await runtimeDb();
-    return updateWorkoutForOwner(db, context.ownerId, data);
   });

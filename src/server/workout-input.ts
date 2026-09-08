@@ -7,6 +7,9 @@ const skipReason = z.enum(skipReasons);
 
 export const startWorkoutInputSchema = z.object({
   dayId: z.string().trim().min(1),
+  sessionId: z.string().uuid().optional(),
+  sessionExerciseIds: z.array(z.string().uuid()).optional(),
+  setIds: z.array(z.string().uuid()).optional(),
   readiness: z
     .object({
       bodyWeightKg: z.number().min(0).max(1000).nullable().default(null),
@@ -19,6 +22,7 @@ export const startWorkoutInputSchema = z.object({
 export const recordSetInputSchema = z.object({
   sessionId: z.string().trim().min(1),
   setId: z.string().trim().min(1),
+  expectedRevision: z.number().int().nonnegative().optional(),
   action: z.enum(["complete", "skip", "undo"]),
   weightKg: nullableWeight,
   rep: nullableRep,
@@ -41,6 +45,7 @@ export const recordSetInputSchema = z.object({
 
 export const updateWorkoutInputSchema = z.object({
   sessionId: z.string().trim().min(1),
+  expectedRevision: z.number().int().nonnegative().optional(),
   action: z.enum([
     "pause",
     "resume",

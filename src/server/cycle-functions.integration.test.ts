@@ -309,6 +309,7 @@ describe("cycle core on a migrated D1 adapter", () => {
     const { db, DB } = fixtureDb;
     db.exec(readFileSync("drizzle/0005_quick_master_chief.sql", "utf8"));
     db.exec(readFileSync("drizzle/0006_first_morg.sql", "utf8"));
+    db.exec(readFileSync("drizzle/0007_overconfident_nova.sql", "utf8"));
 
     const first = await confirmCycleForOwner(
       DB,
@@ -350,6 +351,7 @@ describe("cycle core on a migrated D1 adapter", () => {
     const { db, DB } = fixtureDb;
     db.exec(readFileSync("drizzle/0005_quick_master_chief.sql", "utf8"));
     db.exec(readFileSync("drizzle/0006_first_morg.sql", "utf8"));
+    db.exec(readFileSync("drizzle/0007_overconfident_nova.sql", "utf8"));
 
     const first = await confirmCycleForOwner(
       DB,
@@ -401,6 +403,7 @@ describe("cycle core on a migrated D1 adapter", () => {
     const { db, DB } = fixtureDb;
     db.exec(readFileSync("drizzle/0005_quick_master_chief.sql", "utf8"));
     db.exec(readFileSync("drizzle/0006_first_morg.sql", "utf8"));
+    db.exec(readFileSync("drizzle/0007_overconfident_nova.sql", "utf8"));
 
     const first = await confirmCycleForOwner(
       DB,
@@ -506,6 +509,7 @@ describe("cycle core on a migrated D1 adapter", () => {
     const { db, DB } = fixtureDb;
     db.exec(readFileSync("drizzle/0005_quick_master_chief.sql", "utf8"));
     db.exec(readFileSync("drizzle/0006_first_morg.sql", "utf8"));
+    db.exec(readFileSync("drizzle/0007_overconfident_nova.sql", "utf8"));
 
     const first = await confirmCycleForOwner(
       DB,
