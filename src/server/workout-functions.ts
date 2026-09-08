@@ -143,6 +143,39 @@ type SetRow = {
   skipNote: string | null;
 };
 
+type ImportLocation = { sheet: string; range: string };
+
+type ImportProvenance = {
+  sourceLocation?: ImportLocation;
+  formulaResult?: boolean;
+  sourceUnit?: string | null;
+  datePrecision?: "day" | null;
+  legacyAssumedEqual?: boolean;
+  sourceReadiness?: {
+    sleepHours: number | null;
+    fatigueOutOfTen: number | null;
+  };
+  note?: string | null;
+};
+
+type ImportRecordRow = {
+  entityType: string;
+  entityId: string;
+  sourceKey: string;
+  sourceHash: string;
+  schemaVersion: number;
+  sourceLocation: string;
+  provenance: string;
+};
+
+type TechniqueRow = {
+  id: string;
+  ruleSnapshot: string;
+  status: string;
+  additionalRep: number | null;
+  note: string | null;
+};
+
 type HistoryRow = HistoricalSet & {
   sessionStatus: SessionStatus;
   sessionEndedAt: number | null;
@@ -259,7 +292,7 @@ async function ownedSession(
             ws.endedAt, ws.restEndsAt, ws.revision
      FROM workout_session ws
      JOIN program_day pd ON pd.id = ws.dayId
-     WHERE ws.id = ? AND ws.ownerId = ?`,
+     WHERE ws.id = ? AND ws.ownerId = ? AND ws.status <> 'importing'`,
     sessionId,
     ownerId,
   );
@@ -273,6 +306,39 @@ export async function loadWorkout(
   sessionId: string,
 ) {
   const session = await ownedSession(db, ownerId, sessionId);
+  const importRecords = await all<ImportRecordRow>(
+    db,
+    `SELECT ir.entityType, ir.entityId, ir.sourceKey,
+            run.sourceHash, run.schemaVersion,
+            ir.sourceLocation, ir.provenance
+     FROM import_record ir
+     JOIN import_run run ON run.id = ir.runId
+     WHERE ir.sessionId = ? AND run.status = 'completed'`,
+    session.id,
+  );
+  const recordByEntityId = new Map(
+    importRecords.map((record) => [record.entityId, record]),
+  );
+  const parseImportRecord = (record: ImportRecordRow | undefined) => {
+    if (!record) return null;
+    return {
+      sourceKey: record.sourceKey,
+      sourceHash: record.sourceHash,
+      schemaVersion: record.schemaVersion,
+      sourceLocation: JSON.parse(record.sourceLocation) as ImportLocation,
+      provenance: JSON.parse(record.provenance) as ImportProvenance,
+    };
+  };
+  const parseImportProvenance = (record: ImportRecordRow | undefined) => {
+    if (!record) return null;
+    return {
+      ...(JSON.parse(record.provenance) as ImportProvenance),
+      sourceLocation: JSON.parse(record.sourceLocation) as ImportLocation,
+    };
+  };
+  const importSource = parseImportRecord(
+    importRecords.find((record) => record.entityType === "session"),
+  );
   const exercises = await all<SessionExerciseRow>(
     db,
     `SELECT id, slotId, exerciseId, orderIndex, status, exerciseSnapshot,
@@ -293,6 +359,12 @@ export async function loadWorkout(
                 orderIndex, id`,
       exercise.id,
     );
+    const techniques = await all<TechniqueRow>(
+      db,
+      `SELECT id, ruleSnapshot, status, additionalRep, note
+       FROM technique_log WHERE sessionExerciseId = ? ORDER BY id`,
+      exercise.id,
+    );
     loadedExercises.push({
       id: exercise.id,
       slotId: exercise.slotId,
@@ -306,7 +378,14 @@ export async function loadWorkout(
       recommendation: parseSnapshot<RecommendationSnapshot>(
         exercise.recommendationSnapshot,
       ),
-      sets,
+      sets: sets.map((set) => ({
+        ...set,
+        provenance: parseImportProvenance(recordByEntityId.get(set.id)),
+      })),
+      techniques: techniques.map((technique) => ({
+        ...technique,
+        provenance: parseImportProvenance(recordByEntityId.get(technique.id)),
+      })),
     });
   }
   const review = await first<{
@@ -317,7 +396,7 @@ export async function loadWorkout(
     "SELECT quickReview, note FROM session_review WHERE sessionId = ?",
     session.id,
   );
-  return { ...session, exercises: loadedExercises, review };
+  return { ...session, exercises: loadedExercises, review, importSource };
 }
 
 export async function getWorkoutDashboardForOwner(

@@ -33,6 +33,7 @@ const migrations = [
   "0005_quick_master_chief",
   "0006_first_morg",
   "0007_overconfident_nova",
+  "0008_hesitant_vulture",
 ];
 
 function selectionSnapshot({

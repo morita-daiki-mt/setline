@@ -57,6 +57,13 @@
       "when": 1788485470401,
       "tag": "0007_overconfident_nova",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1788884444148,
+      "tag": "0008_hesitant_vulture",
+      "breakpoints": true
     }
   ]
 }

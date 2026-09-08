@@ -90,9 +90,12 @@ export type OfflineStartTemplate = {
       completedAt: null;
       skipReason: null;
       skipNote: null;
+      provenance: null;
     }>;
+    techniques: never[];
   }>;
   review: null;
+  importSource: null;
 };
 
 async function runtimeDb() {
@@ -319,6 +322,7 @@ async function buildOfflineStartTemplate(
         completedAt: null,
         skipReason: null,
         skipNote: null,
+        provenance: null,
       });
     });
     for (
@@ -345,6 +349,7 @@ async function buildOfflineStartTemplate(
         completedAt: null,
         skipReason: null,
         skipNote: null,
+        provenance: null,
       });
     }
     exercises.push({
@@ -365,6 +370,7 @@ async function buildOfflineStartTemplate(
               : "m5-recommendation",
       },
       sets,
+      techniques: [],
     });
   }
   return {
@@ -383,6 +389,7 @@ async function buildOfflineStartTemplate(
     revision: 0 as const,
     exercises,
     review: null,
+    importSource: null,
   } satisfies OfflineStartTemplate;
 }
 
@@ -394,7 +401,7 @@ async function ownedSession(
   return first<SessionStateRow>(
     db,
     `SELECT id, ownerId, revision, status, operationId FROM workout_session
-     WHERE id = ? AND ownerId = ?`,
+     WHERE id = ? AND ownerId = ? AND status <> 'importing'`,
     sessionId,
     ownerId,
   );

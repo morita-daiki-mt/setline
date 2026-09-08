@@ -403,6 +403,72 @@ export const tombstone = sqliteTable("tombstone", {
   restoredAt: integer({ mode: "timestamp_ms" }),
 });
 
+export const importRun = sqliteTable(
+  "import_run",
+  {
+    id: text().primaryKey(),
+    ownerId: text()
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    sourceHash: text().notNull(),
+    schemaVersion: integer().notNull(),
+    status: text().notNull(),
+    sessionCount: integer().notNull(),
+    exerciseCount: integer().notNull(),
+    setCount: integer().notNull(),
+    completedSetCount: integer().notNull(),
+    missingSetCount: integer().notNull(),
+    techniqueCount: integer().notNull(),
+    warningSummary: text().notNull(),
+    createdAt: integer({ mode: "timestamp_ms" }).notNull(),
+    completedAt: integer({ mode: "timestamp_ms" }),
+  },
+  (table) => [
+    uniqueIndex("import_run_owner_hash_uq").on(table.ownerId, table.sourceHash),
+    index("import_run_owner_status_idx").on(table.ownerId, table.status),
+  ],
+);
+
+export const importRecord = sqliteTable(
+  "import_record",
+  {
+    id: text().primaryKey(),
+    runId: text()
+      .notNull()
+      .references(() => importRun.id, { onDelete: "cascade" }),
+    sourceKey: text().notNull(),
+    entityType: text().notNull(),
+    entityId: text().notNull(),
+    sessionId: text()
+      .notNull()
+      .references(() => workoutSession.id, { onDelete: "cascade" }),
+    sourceLocation: text().notNull(),
+    provenance: text().notNull(),
+  },
+  (table) => [
+    uniqueIndex("import_record_run_source_uq").on(table.runId, table.sourceKey),
+    index("import_record_run_entity_idx").on(table.runId, table.entityType),
+    index("import_record_session_idx").on(table.sessionId),
+  ],
+);
+
+export const techniqueLog = sqliteTable(
+  "technique_log",
+  {
+    id: text().primaryKey(),
+    sessionExerciseId: text()
+      .notNull()
+      .references(() => sessionExercise.id, { onDelete: "cascade" }),
+    ruleSnapshot: text().notNull(),
+    status: text().notNull(),
+    additionalRep: integer(),
+    note: text(),
+  },
+  (table) => [
+    index("technique_log_session_exercise_idx").on(table.sessionExerciseId),
+  ],
+);
+
 export const device = sqliteTable(
   "device",
   {

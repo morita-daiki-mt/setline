@@ -292,6 +292,49 @@ function HistoryDetail() {
         </p>
       ) : null}
 
+      {detail.importSource ? (
+        <section className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5">
+          <h2 className="font-medium">取込由来</h2>
+          <dl className="mt-3 grid gap-2 text-sm text-[var(--muted)] sm:grid-cols-2">
+            <div>
+              <dt>元シート</dt>
+              <dd>
+                {detail.importSource.sourceLocation.sheet}{" "}
+                {detail.importSource.sourceLocation.range}
+              </dd>
+            </div>
+            <div>
+              <dt>日付精度</dt>
+              <dd>
+                {detail.importSource.provenance.datePrecision ?? "未確認"}
+              </dd>
+            </div>
+            <div className="sm:col-span-2">
+              <dt>source hash</dt>
+              <dd className="break-all">{detail.importSource.sourceHash}</dd>
+            </div>
+            <div>
+              <dt>睡眠（元ファイル）</dt>
+              <dd>
+                {valueOrMissing(
+                  detail.importSource.provenance.sourceReadiness?.sleepHours,
+                  "時間",
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt>疲労（元ファイル・10段階）</dt>
+              <dd>
+                {valueOrMissing(
+                  detail.importSource.provenance.sourceReadiness
+                    ?.fatigueOutOfTen,
+                )}
+              </dd>
+            </div>
+          </dl>
+        </section>
+      ) : null}
+
       <div className="grid gap-4 sm:grid-cols-2">
         <section className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5">
           <h2 className="font-medium">コンディション</h2>
@@ -415,6 +458,23 @@ function HistoryDetail() {
               処方 {exercise.recommendation.weightGrams / 1000}kg ×{" "}
               {exercise.recommendation.rep}REP
             </p>
+            {exercise.techniques.length ? (
+              <div className="mt-3 rounded-lg border border-[var(--border)] p-3 text-sm">
+                <p className="font-medium">強度テクニック</p>
+                {exercise.techniques.map((technique) => (
+                  <p key={technique.id} className="mt-1 text-[var(--muted)]">
+                    {technique.ruleSnapshot}
+                    {technique.provenance?.sourceLocation
+                      ? "(" +
+                        technique.provenance.sourceLocation.sheet +
+                        " " +
+                        technique.provenance.sourceLocation.range +
+                        ")"
+                      : ""}
+                  </p>
+                ))}
+              </div>
+            ) : null}
             <div className="mt-4 overflow-x-auto">
               {editing ? (
                 <table className="w-full min-w-[680px] text-left text-sm">
@@ -624,6 +684,9 @@ function HistoryDetail() {
                           </td>
                           <td className="px-2 py-2">
                             {set.status}
+                            {set.provenance?.legacyAssumedEqual
+                              ? "（左右同値補完）"
+                              : ""}
                             {set.skipReason
                               ? `（${skipLabels[set.skipReason as keyof typeof skipLabels] ?? set.skipReason}）`
                               : ""}
