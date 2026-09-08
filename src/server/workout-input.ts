@@ -7,6 +7,10 @@ const skipReason = z.enum(skipReasons);
 
 export const startWorkoutInputSchema = z.object({
   dayId: z.string().trim().min(1),
+  sourceFingerprint: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
   sessionId: z.string().uuid().optional(),
   sessionExerciseIds: z.array(z.string().uuid()).optional(),
   setIds: z.array(z.string().uuid()).optional(),

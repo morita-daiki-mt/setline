@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as HistoryRouteImport } from './routes/history'
 import { Route as LoginRouteImport } from './routes/login'
+import { Route as ProgressRouteImport } from './routes/progress'
 import { Route as HistoryIndexRouteImport } from './routes/history.index'
 import { Route as HistorySessionIdRouteImport } from './routes/history.$sessionId'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
@@ -29,6 +30,11 @@ const HistoryRoute = HistoryRouteImport.update({
 const LoginRoute = LoginRouteImport.update({
   id: '/login',
   path: '/login',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ProgressRoute = ProgressRouteImport.update({
+  id: '/progress',
+  path: '/progress',
   getParentRoute: () => rootRouteImport,
 } as any)
 const HistoryIndexRoute = HistoryIndexRouteImport.update({
@@ -51,6 +57,7 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/history': typeof HistoryRouteWithChildren
   '/login': typeof LoginRoute
+  '/progress': typeof ProgressRoute
   '/history/$sessionId': typeof HistorySessionIdRoute
   '/history/': typeof HistoryIndexRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -58,6 +65,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
+  '/progress': typeof ProgressRoute
   '/history/$sessionId': typeof HistorySessionIdRoute
   '/history': typeof HistoryIndexRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -67,6 +75,7 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/history': typeof HistoryRouteWithChildren
   '/login': typeof LoginRoute
+  '/progress': typeof ProgressRoute
   '/history/$sessionId': typeof HistorySessionIdRoute
   '/history/': typeof HistoryIndexRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -77,16 +86,24 @@ export interface FileRouteTypes {
     | '/'
     | '/history'
     | '/login'
+    | '/progress'
     | '/history/$sessionId'
     | '/history/'
     | '/api/auth/$'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/login' | '/history/$sessionId' | '/history' | '/api/auth/$'
+  to:
+    | '/'
+    | '/login'
+    | '/progress'
+    | '/history/$sessionId'
+    | '/history'
+    | '/api/auth/$'
   id:
     | '__root__'
     | '/'
     | '/history'
     | '/login'
+    | '/progress'
     | '/history/$sessionId'
     | '/history/'
     | '/api/auth/$'
@@ -96,6 +113,7 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   HistoryRoute: typeof HistoryRouteWithChildren
   LoginRoute: typeof LoginRoute
+  ProgressRoute: typeof ProgressRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
 }
 
@@ -120,6 +138,13 @@ declare module '@tanstack/react-router' {
       path: '/login'
       fullPath: '/login'
       preLoaderRoute: typeof LoginRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/progress': {
+      id: '/progress'
+      path: '/progress'
+      fullPath: '/progress'
+      preLoaderRoute: typeof ProgressRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/history/': {
@@ -163,6 +188,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   HistoryRoute: HistoryRouteWithChildren,
   LoginRoute: LoginRoute,
+  ProgressRoute: ProgressRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
 }
 export const routeTree = rootRouteImport

@@ -4,8 +4,15 @@ import {
   type GetHistoryInput,
   getHistoryDetailInputSchema,
   getHistoryInputSchema,
+  type UpdateHistoryStatusInput,
+  updateHistoryInputSchema,
+  updateHistoryStatusInputSchema,
 } from "./history-input";
-import { loadWorkout } from "./workout-functions";
+import {
+  loadWorkout,
+  updateHistoryForOwner,
+  updateWorkoutForOwner,
+} from "./workout-functions";
 
 type HistoryStatus =
   | "in-progress"
@@ -209,3 +216,26 @@ export const getHistoryDetail = createServerFn({ method: "GET" })
       data.sessionId,
     ),
   );
+
+export const updateHistory = createServerFn({ method: "POST" })
+  .middleware([ownerMiddleware])
+  .validator(updateHistoryInputSchema)
+  .handler(async ({ data, context }) =>
+    updateHistoryForOwner(await runtimeDb(), context.ownerId, data),
+  );
+
+export const updateHistoryStatus = createServerFn({ method: "POST" })
+  .middleware([ownerMiddleware])
+  .validator(updateHistoryStatusInputSchema)
+  .handler(async ({ data, context }) => {
+    const statusData: UpdateHistoryStatusInput = data;
+    return updateWorkoutForOwner(await runtimeDb(), context.ownerId, {
+      sessionId: statusData.sessionId,
+      expectedRevision: statusData.expectedRevision,
+      action: statusData.action,
+      note: statusData.note,
+      reason: null,
+      quickReview: null,
+      restDeltaSeconds: undefined,
+    });
+  });

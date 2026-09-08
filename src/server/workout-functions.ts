@@ -13,6 +13,7 @@ import {
 } from "#/domain/workouts";
 import { ownerMiddleware } from "./authorization";
 import { kgToGrams } from "./cycle-input";
+import type { UpdateHistoryInput } from "./history-input";
 import {
   type RecordSetInput,
   type StartWorkoutInput,
@@ -181,6 +182,69 @@ async function first<T>(db: D1Database, query: string, ...params: unknown[]) {
 
 function parseSnapshot<T>(value: string): T {
   return JSON.parse(value) as T;
+}
+
+type WorkoutSourceSelection = {
+  slotId: string;
+  exerciseId: string;
+  snapshot: string;
+  targetWeek: number | null;
+  weightGrams: number | null;
+  rep: number | null;
+  targetRpe: number | null;
+};
+
+export async function createWorkoutSourceFingerprint({
+  cycleId,
+  programId,
+  week,
+  dayId,
+  selections,
+  history,
+}: {
+  cycleId: string;
+  programId: string;
+  week: number;
+  dayId: string;
+  selections: readonly WorkoutSourceSelection[];
+  history: readonly HistoricalSet[];
+}) {
+  const payload = {
+    cycleId,
+    programId,
+    week,
+    dayId,
+    selections: selections.map((selection) => ({ ...selection })),
+    history: history.map((set) => ({
+      id: set.id,
+      sessionId: set.sessionId ?? null,
+      ownerId: set.ownerId ?? null,
+      exerciseId: set.exerciseId ?? null,
+      slotId: set.slotId ?? null,
+      sessionStatus: set.sessionStatus ?? null,
+      status: set.status ?? null,
+      kind: set.kind ?? null,
+      orderIndex: set.orderIndex ?? null,
+      actualWeightGrams: set.actualWeightGrams ?? null,
+      actualRep: set.actualRep ?? null,
+      leftRep: set.leftRep ?? null,
+      rightRep: set.rightRep ?? null,
+      rpe: set.rpe ?? null,
+      completedAt: set.completedAt ?? null,
+      sessionStartedAt: set.sessionStartedAt ?? null,
+      sessionEndedAt: set.sessionEndedAt ?? null,
+      excludeFromProgression: set.excludeFromProgression ?? null,
+      sessionPainStop: set.sessionPainStop ?? null,
+      sessionTerminal: set.sessionTerminal ?? null,
+    })),
+  };
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(JSON.stringify(payload)),
+  );
+  return [...new Uint8Array(digest)]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
 }
 
 async function ownedSession(
@@ -475,6 +539,20 @@ export async function startWorkoutForOwner(
     ...slotIds,
   );
 
+  if (data.sourceFingerprint) {
+    const currentFingerprint = await createWorkoutSourceFingerprint({
+      cycleId: cycle.id,
+      programId: cycle.programId,
+      week: cycle.currentWeek,
+      dayId: day.id,
+      selections,
+      history: comparableHistory,
+    });
+    if (currentFingerprint !== data.sourceFingerprint) {
+      conflict("The workout proposal has changed");
+    }
+  }
+
   const now = sync?.occurredAt ?? Date.now();
   const sessionId = data.sessionId ?? crypto.randomUUID();
   const operationId = sync?.operationId ?? crypto.randomUUID();
@@ -606,7 +684,11 @@ export async function startWorkoutForOwner(
         cycle.currentWeek,
       ),
   ];
-  const readiness = data.readiness;
+  const readiness = data.readiness ?? {
+    bodyWeightKg: null,
+    sleep: null,
+    fatigue: null,
+  };
   if (
     readiness.bodyWeightKg !== null ||
     readiness.sleep !== null ||
@@ -1374,6 +1456,338 @@ export async function updateWorkoutForOwner(
     conflict("The workout or set status has changed");
   }
   return { status, restEndsAt: null };
+}
+
+type HistoryEditSetRow = {
+  id: string;
+  sessionExerciseId: string;
+  sessionId: string;
+  kind: "warmup" | "work" | "technique";
+  status: string;
+  actualWeightGrams: number | null;
+  actualRep: number | null;
+  leftRep: number | null;
+  rightRep: number | null;
+  rpe: number | null;
+  completedAt: number | null;
+  skipReason: string | null;
+  skipNote: string | null;
+  weightMode: WeightMode;
+  minIncrementGrams: number;
+};
+
+function patchValue<T>(
+  value: T | null | undefined,
+  current: T | null,
+): T | null {
+  return value === undefined ? current : value;
+}
+
+export async function updateHistoryForOwner(
+  db: D1Database,
+  ownerId: string,
+  data: UpdateHistoryInput,
+) {
+  const session = await ownedSession(db, ownerId, data.sessionId);
+  if (
+    session.status !== "completed" &&
+    session.status !== "partially-completed"
+  ) {
+    if (session.status === "cancelled") {
+      conflict("Restore the workout before editing it");
+    }
+    notFound("History session not found");
+  }
+
+  const ids = data.sets.map((set) => set.setId);
+  if (new Set(ids).size !== ids.length) {
+    badRequest("A set cannot be edited twice");
+  }
+
+  const rows = ids.length
+    ? await all<HistoryEditSetRow>(
+        db,
+        `SELECT sl.id, sl.sessionExerciseId, se.sessionId, sl.kind, sl.status,
+                sl.actualWeightGrams, sl.actualRep, sl.leftRep, sl.rightRep,
+                sl.rpe, sl.completedAt, sl.skipReason, sl.skipNote,
+                COALESCE(
+                  json_extract(se.exerciseSnapshot, '$.weightMode'), e.weightMode
+                ) AS weightMode,
+                COALESCE(
+                  json_extract(se.exerciseSnapshot, '$.minIncrementGrams'),
+                  e.minIncrementGrams
+                ) AS minIncrementGrams
+         FROM set_log sl
+         JOIN session_exercise se ON se.id = sl.sessionExerciseId
+         JOIN exercise e ON e.id = se.exerciseId
+         JOIN workout_session ws ON ws.id = se.sessionId
+         WHERE ws.id = ? AND ws.ownerId = ?
+           AND sl.id IN (${ids.map(() => "?").join(", ")})`,
+        data.sessionId,
+        ownerId,
+        ...ids,
+      )
+    : [];
+  if (rows.length !== ids.length) {
+    badRequest("Every edited set must belong to the history session");
+  }
+  const rowById = new Map(rows.map((row) => [row.id, row]));
+  const now = Date.now();
+  const operationId = crypto.randomUUID();
+  const setStatements: D1PreparedStatement[] = [];
+
+  for (const edit of data.sets) {
+    const row = rowById.get(edit.setId);
+    if (!row) badRequest("Every edited set must belong to the history session");
+    if (edit.status === "missing" && row.status !== "missing") {
+      badRequest("A new missing set cannot be created");
+    }
+
+    let weightGrams = patchValue(
+      edit.weightKg === undefined
+        ? undefined
+        : edit.weightKg === null
+          ? null
+          : kgToGrams(edit.weightKg),
+      row.actualWeightGrams,
+    );
+    let actualRep = patchValue(edit.rep, row.actualRep);
+    let leftRep = patchValue(edit.leftRep, row.leftRep);
+    let rightRep = patchValue(edit.rightRep, row.rightRep);
+    let rpe = patchValue(edit.rpe, row.rpe);
+    let skipReason = patchValue(edit.skipReason, row.skipReason);
+    let skipNote = patchValue(edit.skipNote, row.skipNote);
+    let completedAt: number | null = row.completedAt ?? now;
+
+    if (edit.status === "skipped" || edit.status === "missing") {
+      if (edit.status === "skipped" && !skipReason) {
+        badRequest("A skip reason is required");
+      }
+      if (edit.status === "skipped" && skipReason === "other" && !skipNote) {
+        badRequest("A note is required for the other skip reason");
+      }
+      weightGrams = null;
+      actualRep = null;
+      leftRep = null;
+      rightRep = null;
+      rpe = null;
+      completedAt = row.completedAt ?? now;
+      if (edit.status === "missing") {
+        skipReason = null;
+        skipNote = null;
+        completedAt = null;
+      }
+    } else {
+      skipReason = null;
+      skipNote = null;
+      if (row.kind !== "work") rpe = null;
+      if (weightGrams !== null) {
+        if (
+          !Number.isSafeInteger(weightGrams) ||
+          weightGrams < 0 ||
+          weightGrams > MAX_RECOMMENDATION_WEIGHT_GRAMS ||
+          weightGrams % row.minIncrementGrams !== 0
+        ) {
+          badRequest("Weight must match the exercise increment");
+        }
+      }
+      const reps =
+        row.weightMode === "unilateral" ? [leftRep, rightRep] : [actualRep];
+      if (
+        reps.some(
+          (rep) =>
+            rep !== null &&
+            (!Number.isSafeInteger(rep) || rep < 0 || rep > 100),
+        )
+      ) {
+        badRequest("REP must be a non-negative integer");
+      }
+      if (row.kind === "work" && rpe === null) {
+        badRequest("RPE is required for a work set");
+      }
+    }
+
+    setStatements.push(
+      db
+        .prepare(
+          `UPDATE set_log SET status = ?, actualWeightGrams = ?,
+             actualRep = ?, leftRep = ?, rightRep = ?, rpe = ?,
+             completedAt = ?, skipReason = ?, skipNote = ?, operationId = ?
+           WHERE id = ? AND EXISTS (
+             SELECT 1 FROM workout_session
+             WHERE id = ? AND ownerId = ? AND operationId = ?
+           )`,
+        )
+        .bind(
+          edit.status,
+          weightGrams,
+          row.weightMode === "unilateral" ? null : actualRep,
+          row.weightMode === "unilateral" ? leftRep : null,
+          row.weightMode === "unilateral" ? rightRep : null,
+          row.kind === "work" ? rpe : null,
+          completedAt,
+          edit.status === "skipped" ? skipReason : null,
+          edit.status === "skipped" ? skipNote : null,
+          operationId,
+          row.id,
+          session.id,
+          ownerId,
+          operationId,
+        ),
+    );
+  }
+
+  const statements: D1PreparedStatement[] = [
+    db
+      .prepare(
+        `UPDATE workout_session SET revision = revision + 1, operationId = ?
+         WHERE id = ? AND ownerId = ?
+           AND status IN ('completed', 'partially-completed')
+           AND revision = ?`,
+      )
+      .bind(operationId, session.id, ownerId, data.expectedRevision),
+    ...setStatements,
+    db
+      .prepare(
+        `UPDATE session_exercise SET status = CASE
+           WHEN EXISTS (SELECT 1 FROM set_log
+                        WHERE sessionExerciseId = session_exercise.id
+                          AND status = 'pending') THEN 'in-progress'
+           WHEN EXISTS (SELECT 1 FROM set_log
+                        WHERE sessionExerciseId = session_exercise.id
+                          AND status = 'completed') THEN 'completed'
+           ELSE 'skipped' END
+         WHERE sessionId = ? AND EXISTS (
+           SELECT 1 FROM workout_session
+           WHERE id = ? AND ownerId = ? AND operationId = ?
+         )`,
+      )
+      .bind(session.id, session.id, ownerId, operationId),
+  ];
+
+  if (data.readiness !== undefined) {
+    if (data.readiness === null) {
+      statements.push(
+        db
+          .prepare(
+            `DELETE FROM session_readiness WHERE sessionId = ? AND EXISTS (
+               SELECT 1 FROM workout_session
+               WHERE id = ? AND ownerId = ? AND operationId = ?
+             )`,
+          )
+          .bind(session.id, session.id, ownerId, operationId),
+      );
+    } else {
+      const current = await first<{
+        bodyWeightGrams: number | null;
+        sleep: number | null;
+        fatigue: number | null;
+      }>(
+        db,
+        "SELECT bodyWeightGrams, sleep, fatigue FROM session_readiness WHERE sessionId = ?",
+        session.id,
+      );
+      const bodyWeightGrams =
+        data.readiness.bodyWeightKg === undefined
+          ? (current?.bodyWeightGrams ?? null)
+          : data.readiness.bodyWeightKg === null
+            ? null
+            : kgToGrams(data.readiness.bodyWeightKg);
+      const sleep =
+        data.readiness.sleep === undefined
+          ? (current?.sleep ?? null)
+          : data.readiness.sleep;
+      const fatigue =
+        data.readiness.fatigue === undefined
+          ? (current?.fatigue ?? null)
+          : data.readiness.fatigue;
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO session_readiness
+             (sessionId, bodyWeightGrams, sleep, fatigue)
+             SELECT ?, ?, ?, ? WHERE EXISTS (
+               SELECT 1 FROM workout_session
+               WHERE id = ? AND ownerId = ? AND operationId = ?
+             )
+             ON CONFLICT(sessionId) DO UPDATE SET
+               bodyWeightGrams = excluded.bodyWeightGrams,
+               sleep = excluded.sleep,
+               fatigue = excluded.fatigue`,
+          )
+          .bind(
+            session.id,
+            bodyWeightGrams,
+            sleep,
+            fatigue,
+            session.id,
+            ownerId,
+            operationId,
+          ),
+      );
+    }
+  }
+
+  if (data.review !== undefined) {
+    if (data.review === null) {
+      statements.push(
+        db
+          .prepare(
+            `DELETE FROM session_review WHERE sessionId = ? AND EXISTS (
+               SELECT 1 FROM workout_session
+               WHERE id = ? AND ownerId = ? AND operationId = ?
+             )`,
+          )
+          .bind(session.id, session.id, ownerId, operationId),
+      );
+    } else {
+      const current = await first<{
+        quickReview: string | null;
+        note: string | null;
+      }>(
+        db,
+        "SELECT quickReview, note FROM session_review WHERE sessionId = ?",
+        session.id,
+      );
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO session_review (sessionId, quickReview, note)
+             SELECT ?, ?, ? WHERE EXISTS (
+               SELECT 1 FROM workout_session
+               WHERE id = ? AND ownerId = ? AND operationId = ?
+             )
+             ON CONFLICT(sessionId) DO UPDATE SET
+               quickReview = excluded.quickReview,
+               note = excluded.note`,
+          )
+          .bind(
+            session.id,
+            patchValue(data.review.quickReview, current?.quickReview ?? null),
+            patchValue(data.review.note, current?.note ?? null),
+            session.id,
+            ownerId,
+            operationId,
+          ),
+      );
+    }
+  }
+
+  const results = await db.batch(statements);
+  if (!results[0]?.meta.changes) {
+    conflict("The history revision has changed");
+  }
+  const workout = await loadWorkout(db, ownerId, session.id);
+  const readiness = await first<{
+    bodyWeightGrams: number | null;
+    sleep: number | null;
+    fatigue: number | null;
+  }>(
+    db,
+    "SELECT bodyWeightGrams, sleep, fatigue FROM session_readiness WHERE sessionId = ?",
+    session.id,
+  );
+  return { ...workout, readiness };
 }
 
 export const getWorkoutDashboard = createServerFn({ method: "GET" })

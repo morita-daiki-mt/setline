@@ -93,6 +93,40 @@ test("shows a completed workout in history and opens its snapshot", async ({
   ).toBeVisible();
 });
 
+test("edits a history record and opens progress", async ({
+  context,
+  page,
+}, testInfo) => {
+  await useWorkoutFixture(context, testInfo);
+  await page.goto("/");
+  await page.getByRole("button", { name: "トレーニングを開始" }).click();
+  await page.getByRole("button", { name: "部分完了", exact: true }).click();
+  await expect(page.getByText(/partially-completed/)).toBeVisible();
+
+  await page.getByRole("link", { name: "履歴" }).first().click();
+  await page.locator('a[href^="/history/"]:visible').click();
+  await page.getByRole("button", { name: "編集" }).click();
+  const firstExercise = page.locator("article").first();
+  const workRow = firstExercise
+    .locator("tbody tr")
+    .filter({ hasText: "ワーク" })
+    .first();
+  await workRow.locator("select").nth(0).selectOption("8");
+  await workRow.locator("select").nth(1).selectOption("completed");
+  await workRow.locator("input[type=number]").nth(0).fill("20");
+  await workRow.locator("input[type=number]").nth(1).fill("8");
+  await page.getByLabel("クイックレビュー").fill("編集済み");
+  await page.getByRole("button", { name: "保存" }).click();
+  await expect(page.getByText("編集済み", { exact: true })).toBeVisible();
+
+  await page.getByRole("link", { name: "進捗" }).first().click();
+  await expect(
+    page.getByRole("heading", { name: "進捗", exact: true }),
+  ).toBeVisible();
+  await page.getByLabel("種目").selectOption("e2e-exercise");
+  await expect(page.getByText("重量とREP", { exact: true })).toBeVisible();
+});
+
 test("keeps delayed history pages out of a new filter and renders missing readiness", async ({
   context,
   page,

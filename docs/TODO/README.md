@@ -9,7 +9,6 @@ TODOは作業状況を素早く確認する文書なので、説明文向けの 
 
 ## Active
 
-- [M7: 履歴と分析](M7_HISTORY_AND_ANALYTICS_TODO.md)
 - [M5: 推薦エンジン](M5_RECOMMENDATION_ENGINE_TODO.md)
 - [M4: セッションのオンライン版](M4_ONLINE_WORKOUT_SESSIONS_TODO.md)
 
@@ -18,6 +17,7 @@ TODOは作業状況を素早く確認する文書なので、説明文向けの 
 - [M2: D1と認証](M2_AUTHENTICATION_TODO.md)
 - [M3: 種目、プログラム、サイクル](M3_PROGRAMS_AND_CYCLES_TODO.md)
 - [M6: オフラインPWA](M6_OFFLINE_PWA_TODO.md)
+- [M7: 履歴と分析](M7_HISTORY_AND_ANALYTICS_TODO.md)
 
 ## 命名規則
 

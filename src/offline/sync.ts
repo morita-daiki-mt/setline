@@ -79,6 +79,7 @@ export async function startOfflineWorkout(
     occurredAt,
     payload: {
       dayId: template.dayId,
+      sourceFingerprint: template.sourceFingerprint,
       sessionId: template.id,
       sessionExerciseIds: template.exercises.map((exercise) => exercise.id),
       setIds: template.exercises.flatMap((exercise) =>

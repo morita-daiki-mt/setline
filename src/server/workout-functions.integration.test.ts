@@ -1,11 +1,16 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
+import { getAnalyticsForOwner } from "./analytics-functions";
+import { getAnalyticsInputSchema } from "./analytics-input";
 import { applyMigrations, d1Adapter } from "./d1-test";
 import {
   getHistoryDetailForOwner,
   getHistoryForOwner,
 } from "./history-functions";
-import { getHistoryInputSchema } from "./history-input";
+import {
+  getHistoryInputSchema,
+  updateHistoryInputSchema,
+} from "./history-input";
 import {
   getOfflineBootstrapForOwner,
   syncMutationsForOwner,
@@ -15,6 +20,7 @@ import {
   getWorkoutDashboardForOwner,
   recordSetForOwner,
   startWorkoutForOwner,
+  updateHistoryForOwner,
   updateWorkoutForOwner,
 } from "./workout-functions";
 
@@ -1523,6 +1529,7 @@ describe("online workout session core", () => {
       dayId: "day-1",
       week: 1,
       revision: 0,
+      sourceFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
     });
     expect(bootstrap.startTemplate?.exercises[0]?.sets.length).toBeGreaterThan(
       0,
@@ -1535,6 +1542,72 @@ describe("online workout session core", () => {
       "day-2",
     );
     expect(selected.startTemplate?.dayId).toBe("day-2");
+  });
+
+  it("keeps an offline start template as a conflict after history changes", async () => {
+    const value = fixture();
+    currentDb = value.db;
+    insertHistoryRecord(value.db, 60, Date.parse("2026-09-01T01:00:00.000Z"));
+    const deviceId = "00000000-0000-4000-8000-000000000061";
+    const bootstrap = await getOfflineBootstrapForOwner(
+      value.DB,
+      "owner-a",
+      deviceId,
+      "Test browser",
+    );
+    const template = bootstrap.startTemplate;
+    expect(template).not.toBeNull();
+    await updateHistoryForOwner(
+      value.DB,
+      "owner-a",
+      updateHistoryInputSchema.parse({
+        sessionId: "history-session-60",
+        expectedRevision: 1,
+        sets: [
+          {
+            setId: "history-set-60",
+            status: "skipped",
+            skipReason: "time",
+          },
+        ],
+      }),
+    );
+    const mutationId = "00000000-0000-4000-8000-000000000062";
+    const result = await syncMutationsForOwner(value.DB, "owner-a", {
+      deviceId,
+      deviceName: "Test browser",
+      mutations: [
+        {
+          clientMutationId: mutationId,
+          deviceId,
+          entityType: "workout",
+          entityId: template?.id ?? "",
+          operation: "start-workout",
+          baseRevision: 0,
+          occurredAt: "2026-09-04T01:02:03.000Z",
+          payload: {
+            dayId: template?.dayId ?? "",
+            sourceFingerprint: template?.sourceFingerprint,
+            sessionId: template?.id,
+            sessionExerciseIds: template?.exercises.map((item) => item.id),
+            setIds: template?.exercises.flatMap((item) =>
+              item.sets.map((set) => set.id),
+            ),
+            readiness: {
+              bodyWeightKg: null,
+              sleep: null,
+              fatigue: null,
+            },
+          },
+        },
+      ],
+    });
+    expect(result.results[0]?.status).toBe("conflict");
+    expect(
+      value.db
+        .prepare("SELECT id FROM workout_session WHERE id = ?")
+        .get(template?.id ?? ""),
+    ).toBeUndefined();
   });
 
   it("creates an offline-started session and lease in the same batch", async () => {
@@ -1815,6 +1888,138 @@ describe("online workout session core", () => {
       ).rejects.toMatchObject({ status: 404 });
     });
 
+    it("edits terminal sets and review data with an owner revision check", async () => {
+      const value = fixture();
+      currentDb = value.db;
+      const { DB } = value;
+      const started = await startWorkoutForOwner(DB, "owner-a", {
+        dayId: "day-1",
+        readiness: { bodyWeightKg: 70, sleep: 4, fatigue: 2 },
+      });
+      await updateWorkoutForOwner(DB, "owner-a", {
+        sessionId: started.sessionId,
+        action: "partial",
+        reason: "time",
+        note: "途中で終了",
+      });
+      const detail = await getHistoryDetailForOwner(
+        DB,
+        "owner-a",
+        started.sessionId,
+      );
+      const set = detail.exercises[0]?.sets.find(
+        (candidate) => candidate.kind === "work",
+      );
+      if (!set) throw new Error("expected a work set");
+
+      const edited = await updateHistoryForOwner(
+        DB,
+        "owner-a",
+        updateHistoryInputSchema.parse({
+          sessionId: started.sessionId,
+          expectedRevision: detail.revision,
+          sets: [
+            {
+              setId: set.id,
+              status: "completed",
+              weightKg: 20,
+              rep: 8,
+              rpe: 8,
+            },
+          ],
+          readiness: { bodyWeightKg: 71 },
+          review: { quickReview: "良い", note: "編集後の記録" },
+        }),
+      );
+      expect(edited.revision).toBe(detail.revision + 1);
+      expect(edited.readiness).toMatchObject({ bodyWeightGrams: 71000 });
+      expect(edited.review).toEqual({
+        quickReview: "良い",
+        note: "編集後の記録",
+      });
+      expect(
+        edited.exercises[0]?.sets.find((item) => item.id === set.id),
+      ).toMatchObject({
+        status: "completed",
+        actualWeightGrams: 20000,
+        actualRep: 8,
+        rpe: 8,
+      });
+
+      await expect(
+        updateHistoryForOwner(
+          DB,
+          "owner-a",
+          updateHistoryInputSchema.parse({
+            sessionId: started.sessionId,
+            expectedRevision: detail.revision,
+            sets: [
+              {
+                setId: set.id,
+                status: "completed",
+                weightKg: 22,
+                rep: 8,
+                rpe: 8,
+              },
+            ],
+          }),
+        ),
+      ).rejects.toMatchObject({ status: 409 });
+    });
+
+    it("requires restoring a cancellation before editing its history", async () => {
+      const value = fixture();
+      currentDb = value.db;
+      const { DB } = value;
+      const started = await startWorkoutForOwner(DB, "owner-a", {
+        dayId: "day-1",
+        readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
+      });
+      await updateWorkoutForOwner(DB, "owner-a", {
+        sessionId: started.sessionId,
+        action: "partial",
+        reason: "time",
+      });
+      const partial = await getHistoryDetailForOwner(
+        DB,
+        "owner-a",
+        started.sessionId,
+      );
+      await updateWorkoutForOwner(DB, "owner-a", {
+        sessionId: started.sessionId,
+        expectedRevision: partial.revision,
+        action: "cancel",
+        note: "取消して確認",
+      });
+      const cancelled = await getHistoryDetailForOwner(
+        DB,
+        "owner-a",
+        started.sessionId,
+      );
+      await expect(
+        updateHistoryForOwner(
+          DB,
+          "owner-a",
+          updateHistoryInputSchema.parse({
+            sessionId: started.sessionId,
+            expectedRevision: cancelled.revision,
+            sets: [],
+          }),
+        ),
+      ).rejects.toMatchObject({ status: 409 });
+      await updateWorkoutForOwner(DB, "owner-a", {
+        sessionId: started.sessionId,
+        expectedRevision: cancelled.revision,
+        action: "restore",
+      });
+      const restored = await getHistoryDetailForOwner(
+        DB,
+        "owner-a",
+        started.sessionId,
+      );
+      expect(restored.status).toBe("partially-completed");
+    });
+
     it("rejects impossible date ranges", () => {
       expect(
         getHistoryInputSchema.safeParse({ from: "2026-02-30" }).success,
@@ -1825,6 +2030,59 @@ describe("online workout session core", () => {
           to: "2026-09-08",
         }).success,
       ).toBe(false);
+    });
+  });
+
+  describe("analytics reads", () => {
+    it("returns numeric charts and keeps zero bodyweight", async () => {
+      const value = fixture();
+      currentDb = value.db;
+      const { db, DB } = value;
+      insertHistoryRecord(db, 40, Date.parse("2026-09-07T14:00:00.000Z"), {
+        bodyWeightGrams: 0,
+      });
+      const currentId = insertHistoryRecord(
+        db,
+        41,
+        Date.parse("2026-09-08T14:00:00.000Z"),
+        { bodyWeightGrams: 70_500 },
+      );
+      const result = await getAnalyticsForOwner(
+        DB,
+        "owner-a",
+        getAnalyticsInputSchema.parse({
+          exerciseId: "exercise-press",
+          from: "2026-09-08",
+          to: "2026-09-08",
+        }),
+      );
+      expect(result.charts.weightRep).toMatchObject([
+        { sessionId: currentId, weightKg: 20, rep: 8 },
+      ]);
+      expect(result.charts.e1rm[0]?.e1rmKg).toBeCloseTo(20 * (1 + 8 / 30));
+      expect(result.charts.bodyWeight).toEqual([
+        {
+          id: currentId,
+          sessionId: currentId,
+          startedAt: Date.parse("2026-09-08T14:00:00.000Z"),
+          weightKg: 70.5,
+        },
+      ]);
+    });
+
+    it("rejects an analytics range above the configured limit", async () => {
+      const value = fixture();
+      currentDb = value.db;
+      await expect(
+        getAnalyticsForOwner(
+          value.DB,
+          "owner-a",
+          getAnalyticsInputSchema.parse({
+            from: "2025-01-01",
+            to: "2026-09-08",
+          }),
+        ),
+      ).rejects.toMatchObject({ status: 400 });
     });
   });
 });

@@ -14,6 +14,7 @@ import {
   transferSessionLeaseInputSchema,
 } from "./offline-input";
 import {
+  createWorkoutSourceFingerprint,
   getWorkoutDashboardForOwner,
   loadWorkout,
   recordSetForOwner,
@@ -52,6 +53,7 @@ export type OfflineStartTemplate = {
   ownerId: string;
   cycleId: string;
   dayId: string;
+  sourceFingerprint: string;
   dayName: string;
   dayOrderIndex: number;
   week: number;
@@ -254,6 +256,15 @@ async function buildOfflineStartTemplate(
     .bind(ownerId, ...exerciseIds, ...slotIds)
     .all<HistoricalSet>();
 
+  const sourceFingerprint = await createWorkoutSourceFingerprint({
+    cycleId: cycle.id,
+    programId: cycle.programId,
+    week: cycle.currentWeek,
+    dayId,
+    selections: selections.results,
+    history: comparableHistory.results,
+  });
+
   const sessionId = crypto.randomUUID();
   const startedAt = Date.now();
   const exercises: OfflineStartTemplate["exercises"] = [];
@@ -361,6 +372,7 @@ async function buildOfflineStartTemplate(
     ownerId,
     cycleId: cycle.id,
     dayId,
+    sourceFingerprint,
     dayName: day.name,
     dayOrderIndex: day.orderIndex,
     week: cycle.currentWeek,

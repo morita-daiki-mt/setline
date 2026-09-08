@@ -114,7 +114,12 @@ function WorkoutStart({
       const identity = await getDeviceIdentity(ownerId);
       if (!identity) throw new Error("Offline storage is unavailable");
       let template = dashboard.offlineStartTemplate;
-      if ((!template || template.dayId !== dayId) && navigator.onLine) {
+      if (
+        (!template ||
+          template.dayId !== dayId ||
+          !template.sourceFingerprint) &&
+        navigator.onLine
+      ) {
         template = unwrapServerResponse(
           await getOfflineBootstrap({
             data: { deviceId: identity.id, deviceName: identity.name, dayId },

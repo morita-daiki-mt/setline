@@ -32,13 +32,13 @@ import {
 interface NavigationItem {
   label: string;
   icon: ComponentType<{ "aria-hidden": true; size: number; stroke: number }>;
-  to?: "/" | "/history";
+  to?: "/" | "/history" | "/progress";
 }
 
 const navigation: NavigationItem[] = [
   { label: "今日", icon: IconBarbell, to: "/" },
   { label: "履歴", icon: IconHistory, to: "/history" },
-  { label: "進捗", icon: IconChartLine },
+  { label: "進捗", icon: IconChartLine, to: "/progress" },
   { label: "設定", icon: IconSettings },
 ];
 
@@ -444,13 +444,20 @@ function Navigation({ className }: { className: string }) {
             search={
               to === "/"
                 ? { programId: undefined }
-                : {
-                    from: undefined,
-                    to: undefined,
-                    cycleId: undefined,
-                    exerciseId: undefined,
-                    includeCancelled: false,
-                  }
+                : to === "/progress"
+                  ? {
+                      from: undefined,
+                      to: undefined,
+                      exerciseId: undefined,
+                      cycleIds: [],
+                    }
+                  : {
+                      from: undefined,
+                      to: undefined,
+                      cycleId: undefined,
+                      exerciseId: undefined,
+                      includeCancelled: false,
+                    }
             }
             aria-current={active ? "page" : undefined}
             className={className}

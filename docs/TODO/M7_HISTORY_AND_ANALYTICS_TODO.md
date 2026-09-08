@@ -10,11 +10,11 @@ M6は完了済みを前提とする。
 
 - [x] M7-1レビュー：owner境界、ページ単位の集計、フィルター変更時の競合、詳細の欠損表示を検証して修正する。
 - [x] M7-1：owner付き履歴一覧、cursor、フィルター、詳細と受入テスト。
-- [ ] M7-2：完了後編集、revision競合、取消と復元の接続。
-- [ ] M7-2：未開始templateのfingerprint、開始時の再確認、旧形式互換と競合テスト。
-- [ ] M7-3：分析の純粋関数と数値表のテスト。
-- [ ] M7-4：進捗、体重、overlay、グラフと同値の表、レスポンシブ。
-- [ ] M7-5：M6回帰、全検査、GUIDEと索引の更新。
+- [x] M7-2：完了後編集、revision競合、取消と復元の接続。
+- [x] M7-2：未開始templateのfingerprint、開始時の再確認、旧形式互換と競合テスト。
+- [x] M7-3：分析の純粋関数と数値表のテスト。
+- [x] M7-4：進捗、体重、overlay、グラフと同値の表、レスポンシブ。
+- [x] M7-5：M6回帰、全検査、GUIDEと索引の更新。
 
 ## 完了条件
 
@@ -31,15 +31,24 @@ M6は完了済みを前提とする。
 
 ## 実装記録
 
-2026-09-08にM7-1を実装した。
+2026-09-08にM7-1からM7-5までを実装した。
 
-- `history-functions.ts`にowner付き履歴一覧と詳細取得を追加した。
-- 一覧はDB側でJST日付、cycle、種目、取消状態を絞り、`startedAt`と`id`のcursorでページングする。
-- 詳細は既存の`loadWorkout`を使い、過去の種目名と処方snapshot、readiness、review、tombstoneを返す。
-- 履歴route、一覧、詳細、desktop E2Eを追加した。
-- `pnpm typecheck`、`pnpm lint`、`pnpm test`（13ファイル、79テスト）、`pnpm build`、previewの履歴E2E（2件）を実行し、成功した。
+- 履歴詳細にset、readiness、reviewの編集を追加し、owner、status、revisionを条件にしたD1 batchで保存するようにした。
+- 取消と復元は既存の状態遷移を再利用し、古いrevisionの保存を409で拒否する。
+- 未開始templateに履歴と選択内容から生成したSHA-256の`sourceFingerprint`を含め、オンライン開始時に再確認する。
+- 旧templateにfingerprintがない場合は、オンラインで最新templateを取得してから開始する。
+- 分析は`src/domain/analytics.ts`の純粋関数に分離し、重量、e1RM、REP PR、同RPE、サイクルoverlay、体重を計算する。
+- `/progress`のServer FunctionはJSTの既定90日、最大366日、最大10000 setを適用し、ownerに属する種目とcycleだけを選択肢として返す。
+- 進捗画面は依存ライブラリを追加せず、SVGグラフと同じ値のアクセシブルな表を表示する。
+- 履歴編集、分析値、古いtemplateの競合、M6のオンラインとオフライン動作を統合テストとE2Eで検証した。
 
-同日のレビューで、全履歴のset集計をページ単位に限定し、フィルター変更中の古い応答混入、詳細のundefined表示と体重単位を修正した。
-`pnpm test`（13ファイル、80テスト）、`pnpm typecheck`、`pnpm lint`、本番buildが成功した。
-previewの履歴E2EはPCとモバイルで成功し、遅延取得の成功応答を確認する強化後のテストも両方で成功した。
 実装と検証結果は[GUIDE](../GUIDES/M7_HISTORY_AND_ANALYTICS.md)へ記録した。
+
+以下のコマンドを実行し、すべて成功した。
+
+- `pnpm generate-routes`
+- `pnpm test`（14ファイル、89テスト）
+- `pnpm typecheck`
+- `pnpm lint`
+- `pnpm build`
+- `PLAYWRIGHT_USE_PREVIEW=1 PLAYWRIGHT_PORT=3010 pnpm test:e2e`（PCとモバイル、14件）
