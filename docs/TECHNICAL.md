@@ -1,5 +1,7 @@
 # Setline 技術設計
 
+M7〜M9の具体的な入出力、保存契約、処理順、検証条件は[M7からM9の実装設計](M7_M9_IMPLEMENTATION_DESIGN.md)で補足する。
+
 ## 1. 設計方針
 
 - 単一リポジトリ、単一TanStack Startアプリ、単一Cloudflare Workerとする

@@ -68,4 +68,4 @@ GUIDEは[`M6 オフラインPWA`](../GUIDES/M6_OFFLINE_PWA.md)へ記録する。
 ## 現在の阻害事項
 
 iPhone実機での強制終了後の復元、RESTとバックグラウンド復帰、端末引継ぎは未確認です。
-TODOはActiveのまま維持します。
+M6の変更はmainへ反映済みです。
