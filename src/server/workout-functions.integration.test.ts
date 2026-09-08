@@ -2,6 +2,11 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { applyMigrations, d1Adapter } from "./d1-test";
 import {
+  getHistoryDetailForOwner,
+  getHistoryForOwner,
+} from "./history-functions";
+import { getHistoryInputSchema } from "./history-input";
+import {
   getOfflineBootstrapForOwner,
   syncMutationsForOwner,
   transferSessionLeaseForOwner,
@@ -183,6 +188,67 @@ function withBatchRace(DB: D1Database, beforeBatch: () => void) {
       return DB.batch(statements as never);
     },
   } as unknown as D1Database;
+}
+
+function insertHistoryRecord(
+  db: DatabaseSync,
+  index: number,
+  startedAt: number,
+  options: {
+    status?: "completed" | "cancelled";
+    exerciseId?: string;
+    bodyWeightGrams?: number | null;
+    note?: string | null;
+  } = {},
+) {
+  const suffix = String(index).padStart(2, "0");
+  const cycleId = `history-cycle-${suffix}`;
+  const sessionId = `history-session-${suffix}`;
+  const exerciseSessionId = `history-exercise-${suffix}`;
+  const setId = `history-set-${suffix}`;
+  const status = options.status ?? "completed";
+  db.prepare(
+    `INSERT INTO cycle
+     (id, ownerId, programId, clientMutationId, startDate, currentWeek, status, createdAt)
+     VALUES (?, 'owner-a', 'program-a', ?, '2026-09-01', 1, 'completed', ?)`,
+  ).run(cycleId, `history-mutation-${suffix}`, startedAt);
+  db.prepare(
+    `INSERT INTO workout_session
+     (id, ownerId, cycleId, dayId, week, status, startedAt, endedAt, revision)
+     VALUES (?, 'owner-a', ?, 'day-1', 1, ?, ?, ?, 1)`,
+  ).run(sessionId, cycleId, status, startedAt, startedAt + 60_000);
+  db.prepare(
+    `INSERT INTO session_exercise
+     (id, sessionId, slotId, exerciseId, orderIndex, status,
+      exerciseSnapshot, slotSnapshot, recommendationSnapshot)
+     VALUES (?, ?, 'slot-press', ?, 0, 'completed', '{}', '{}', '{}')`,
+  ).run(exerciseSessionId, sessionId, options.exerciseId ?? "exercise-press");
+  db.prepare(
+    `INSERT INTO set_log
+     (id, sessionExerciseId, kind, orderIndex, status,
+      actualWeightGrams, actualRep, completedAt)
+     VALUES (?, ?, 'work', 0, ?, ?, ?, ?)`,
+  ).run(
+    setId,
+    exerciseSessionId,
+    status === "cancelled" ? "skipped" : "completed",
+    status === "cancelled" ? null : 20_000,
+    status === "cancelled" ? null : 8,
+    startedAt + 60_000,
+  );
+  if (options.bodyWeightGrams !== undefined) {
+    db.prepare(
+      `INSERT INTO session_readiness (sessionId, bodyWeightGrams, sleep, fatigue)
+       VALUES (?, ?, 4, 2)`,
+    ).run(sessionId, options.bodyWeightGrams);
+  }
+  if (options.note !== undefined) {
+    db.prepare(
+      `INSERT INTO session_review (sessionId, quickReview, note)
+       VALUES (?, 'good', ?)`,
+    ).run(sessionId, options.note);
+  }
+  return sessionId;
 }
 
 let currentDb: DatabaseSync | undefined;
@@ -1549,6 +1615,175 @@ describe("online workout session core", () => {
       startedAt: Date.parse(occurredAt),
       deviceId,
       revision: 0,
+    });
+  });
+
+  describe("history reads", () => {
+    it("paginates by startedAt and id without duplicates", async () => {
+      const value = fixture();
+      currentDb = value.db;
+      const { db, DB } = value;
+      const startedAt = Date.parse("2026-09-08T01:00:00.000Z");
+      for (let index = 0; index < 23; index += 1) {
+        insertHistoryRecord(db, index, startedAt, {
+          bodyWeightGrams: index === 0 ? 0 : undefined,
+          note: index === 0 ? "n".repeat(140) : undefined,
+        });
+      }
+      const cancelledId = insertHistoryRecord(db, 23, startedAt, {
+        status: "cancelled",
+      });
+
+      const firstPage = await getHistoryForOwner(
+        DB,
+        "owner-a",
+        getHistoryInputSchema.parse({ limit: 20 }),
+      );
+      expect(firstPage.items).toHaveLength(20);
+      expect(firstPage.items[0]?.id).toBe("history-session-22");
+      expect(firstPage.items.at(-1)?.id).toBe("history-session-03");
+      expect(firstPage.items[0]).toMatchObject({
+        completedSetCount: 1,
+        skipCount: 0,
+      });
+      expect(firstPage.nextCursor).not.toBeNull();
+
+      const secondPage = await getHistoryForOwner(
+        DB,
+        "owner-a",
+        getHistoryInputSchema.parse({
+          limit: 20,
+          cursor: firstPage.nextCursor,
+        }),
+      );
+      expect(secondPage.items).toHaveLength(3);
+      expect(
+        new Set(
+          [...firstPage.items, ...secondPage.items].map((item) => item.id),
+        ),
+      ).toHaveProperty("size", 23);
+      expect(secondPage.nextCursor).toBeNull();
+
+      const allCompleted = await getHistoryForOwner(
+        DB,
+        "owner-a",
+        getHistoryInputSchema.parse({ limit: 50 }),
+      );
+      expect(
+        allCompleted.items.find((item) => item.id === "history-session-00"),
+      ).toMatchObject({
+        bodyWeightGrams: 0,
+        noteExcerpt: "n".repeat(100),
+      });
+
+      const withCancelled = await getHistoryForOwner(
+        DB,
+        "owner-a",
+        getHistoryInputSchema.parse({ includeCancelled: true, limit: 50 }),
+      );
+      expect(withCancelled.items).toHaveLength(24);
+      expect(withCancelled.items[0]).toMatchObject({
+        id: cancelledId,
+        status: "cancelled",
+        skipCount: 1,
+      });
+    });
+
+    it("applies JST date boundaries, filters, and owner scope in SQL", async () => {
+      const value = fixture();
+      currentDb = value.db;
+      const { db, DB } = value;
+      const beforeId = insertHistoryRecord(
+        db,
+        30,
+        Date.parse("2026-09-07T14:59:59.999Z"),
+      );
+      const afterId = insertHistoryRecord(
+        db,
+        31,
+        Date.parse("2026-09-07T15:00:00.000Z"),
+        { exerciseId: "exercise-row" },
+      );
+
+      const boundary = await getHistoryForOwner(
+        DB,
+        "owner-a",
+        getHistoryInputSchema.parse({
+          from: "2026-09-08",
+          to: "2026-09-08",
+          cycleId: "history-cycle-31",
+          limit: 50,
+        }),
+      );
+      expect(boundary.items.map((item) => item.id)).toEqual([afterId]);
+      expect(
+        (
+          await getHistoryForOwner(
+            DB,
+            "owner-a",
+            getHistoryInputSchema.parse({
+              exerciseId: "exercise-row",
+              limit: 50,
+            }),
+          )
+        ).items.map((item) => item.id),
+      ).toContain(afterId);
+      expect(boundary.items.map((item) => item.id)).not.toContain(beforeId);
+      expect(
+        (
+          await getHistoryForOwner(
+            DB,
+            "owner-b",
+            getHistoryInputSchema.parse({}),
+          )
+        ).items,
+      ).toEqual([]);
+    });
+
+    it("returns snapshot details and hides another owner's session", async () => {
+      const value = fixture();
+      currentDb = value.db;
+      const { DB } = value;
+      const started = await startWorkoutForOwner(DB, "owner-a", {
+        dayId: "day-1",
+        readiness: { bodyWeightKg: 70.5, sleep: 4, fatigue: 2 },
+      });
+      await updateWorkoutForOwner(DB, "owner-a", {
+        sessionId: started.sessionId,
+        action: "partial",
+        reason: "time",
+        note: "途中で終了",
+      });
+
+      const detail = await getHistoryDetailForOwner(
+        DB,
+        "owner-a",
+        started.sessionId,
+      );
+      expect(detail).toMatchObject({
+        id: started.sessionId,
+        status: "partially-completed",
+        readiness: { bodyWeightGrams: 70500, sleep: 4, fatigue: 2 },
+        review: { note: "途中で終了" },
+        tombstone: null,
+      });
+      expect(detail.exercises[0]?.exercise.name).toBe("Press");
+      expect(detail.exercises[0]?.sets.length).toBeGreaterThan(0);
+      await expect(
+        getHistoryDetailForOwner(DB, "owner-b", started.sessionId),
+      ).rejects.toMatchObject({ status: 404 });
+    });
+
+    it("rejects impossible date ranges", () => {
+      expect(
+        getHistoryInputSchema.safeParse({ from: "2026-02-30" }).success,
+      ).toBe(false);
+      expect(
+        getHistoryInputSchema.safeParse({
+          from: "2026-09-09",
+          to: "2026-09-08",
+        }).success,
+      ).toBe(false);
     });
   });
 });

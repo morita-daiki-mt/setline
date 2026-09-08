@@ -66,3 +66,28 @@ test("runs online workout state transitions", async ({
   await page.getByRole("button", { name: "セッションを復元" }).click();
   await expect(page.getByText(/partially-completed/)).toBeVisible();
 });
+
+test("shows a completed workout in history and opens its snapshot", async ({
+  context,
+  page,
+}, testInfo) => {
+  await useWorkoutFixture(context, testInfo);
+  await page.goto("/");
+  await page.getByRole("button", { name: "トレーニングを開始" }).click();
+  await page.getByRole("button", { name: "部分完了", exact: true }).click();
+  await expect(page.getByText(/partially-completed/)).toBeVisible();
+
+  await page.getByRole("link", { name: "履歴" }).first().click();
+  await expect(
+    page.getByRole("heading", { name: "履歴", exact: true }),
+  ).toBeVisible();
+  const historyRow = page.getByRole("row").filter({ hasText: "Day E2E" });
+  await expect(historyRow).toBeVisible();
+  await historyRow.getByRole("link").click();
+  await expect(
+    page.getByRole("heading", { name: "履歴詳細", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "E2Eプレス", exact: true }),
+  ).toBeVisible();
+});

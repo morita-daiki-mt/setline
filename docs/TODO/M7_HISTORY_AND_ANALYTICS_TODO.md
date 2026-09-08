@@ -8,7 +8,7 @@ M6は完了済みを前提とする。
 
 ## 実施項目
 
-- [ ] M7-1：owner付き履歴一覧、cursor、フィルター、詳細と受入テスト。
+- [x] M7-1：owner付き履歴一覧、cursor、フィルター、詳細と受入テスト。
 - [ ] M7-2：完了後編集、revision競合、取消と復元の接続。
 - [ ] M7-2：未開始templateのfingerprint、開始時の再確認、旧形式互換と競合テスト。
 - [ ] M7-3：分析の純粋関数と数値表のテスト。
@@ -30,6 +30,12 @@ M6は完了済みを前提とする。
 
 ## 実装記録
 
-未着手。
-設計文書の作成は機能の実装完了を意味しない。
+2026-09-08にM7-1を実装した。
+
+- `history-functions.ts`にowner付き履歴一覧と詳細取得を追加した。
+- 一覧はDB側でJST日付、cycle、種目、取消状態を絞り、`startedAt`と`id`のcursorでページングする。
+- 詳細は既存の`loadWorkout`を使い、過去の種目名と処方snapshot、readiness、review、tombstoneを返す。
+- 履歴route、一覧、詳細、desktop E2Eを追加した。
+- `pnpm typecheck`、`pnpm lint`、`pnpm test`（13ファイル、79テスト）、`pnpm build`、previewの履歴E2E（2件）を実行し、成功した。
+
 完了時に `docs/GUIDES/M7_HISTORY_AND_ANALYTICS.md` を作成し、実行した検証結果を記録する。

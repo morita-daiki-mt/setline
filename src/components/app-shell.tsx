@@ -8,6 +8,7 @@ import {
   IconSettings,
   IconWifiOff,
 } from "@tabler/icons-react";
+import { Link, useRouterState } from "@tanstack/react-router";
 import { type ComponentType, type ReactNode, useEffect, useState } from "react";
 import { unwrapServerResponse } from "#/lib/server-response";
 import {
@@ -31,12 +32,12 @@ import {
 interface NavigationItem {
   label: string;
   icon: ComponentType<{ "aria-hidden": true; size: number; stroke: number }>;
-  active?: boolean;
+  to?: "/" | "/history";
 }
 
 const navigation: NavigationItem[] = [
-  { label: "今日", icon: IconBarbell, active: true },
-  { label: "履歴", icon: IconHistory },
+  { label: "今日", icon: IconBarbell, to: "/" },
+  { label: "履歴", icon: IconHistory, to: "/history" },
   { label: "進捗", icon: IconChartLine },
   { label: "設定", icon: IconSettings },
 ];
@@ -414,23 +415,54 @@ function Brand() {
 }
 
 function Navigation({ className }: { className: string }) {
+  const pathname = useRouterState({
+    select: (state) => state.location.pathname,
+  });
   return (
     <nav aria-label="メイン" className={`flex gap-2 ${className}`}>
-      {navigation.map(({ label, icon: Icon, active }) => (
-        <span
-          key={label}
-          aria-current={active ? "page" : undefined}
-          aria-disabled={!active}
-          className={`flex min-h-12 items-center justify-center gap-3 rounded-lg px-3 text-sm ${
-            active
-              ? "bg-[var(--surface-2)] text-[var(--foreground)]"
-              : "text-[var(--muted)]"
-          } md:justify-start`}
-        >
-          <Icon aria-hidden={true} size={20} stroke={1.75} />
-          <span>{label}</span>
-        </span>
-      ))}
+      {navigation.map(({ label, icon: Icon, to }) => {
+        const active = to
+          ? to === "/history"
+            ? pathname.startsWith("/history")
+            : pathname === to
+          : false;
+        const className = `flex min-h-12 items-center justify-center gap-3 rounded-lg px-3 text-sm ${
+          active
+            ? "bg-[var(--surface-2)] text-[var(--foreground)]"
+            : "text-[var(--muted)]"
+        } md:justify-start`;
+        const content = (
+          <>
+            <Icon aria-hidden={true} size={20} stroke={1.75} />
+            <span>{label}</span>
+          </>
+        );
+        return to ? (
+          <Link
+            key={label}
+            to={to}
+            search={
+              to === "/"
+                ? { programId: undefined }
+                : {
+                    from: undefined,
+                    to: undefined,
+                    cycleId: undefined,
+                    exerciseId: undefined,
+                    includeCancelled: false,
+                  }
+            }
+            aria-current={active ? "page" : undefined}
+            className={className}
+          >
+            {content}
+          </Link>
+        ) : (
+          <span key={label} aria-disabled="true" className={className}>
+            {content}
+          </span>
+        );
+      })}
     </nav>
   );
 }
