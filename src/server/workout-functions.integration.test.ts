@@ -1612,6 +1612,71 @@ describe("online workout session core", () => {
     ).toBeUndefined();
   });
 
+  it("rejects a history change between fingerprint validation and start", async () => {
+    const value = fixture();
+    currentDb = value.db;
+    insertHistoryRecord(value.db, 40, Date.parse("2026-09-01T01:00:00.000Z"));
+    const deviceId = "00000000-0000-4000-8000-000000000071";
+    const bootstrap = await getOfflineBootstrapForOwner(
+      value.DB,
+      "owner-a",
+      deviceId,
+      "Test browser",
+    );
+    const template = bootstrap.startTemplate;
+    expect(template).not.toBeNull();
+    let injected = false;
+    const raceDb = {
+      prepare: value.DB.prepare.bind(value.DB),
+      batch: async (statements: D1PreparedStatement[]) => {
+        if (!injected) {
+          injected = true;
+          value.db
+            .prepare(
+              "UPDATE workout_session SET revision = revision + 1 WHERE id = ?",
+            )
+            .run("history-session-40");
+        }
+        return value.DB.batch(statements);
+      },
+    } as unknown as D1Database;
+    const result = await syncMutationsForOwner(raceDb, "owner-a", {
+      deviceId,
+      deviceName: "Test browser",
+      mutations: [
+        {
+          clientMutationId: "00000000-0000-4000-8000-000000000072",
+          deviceId,
+          entityType: "workout",
+          entityId: template?.id ?? "",
+          operation: "start-workout",
+          baseRevision: 0,
+          occurredAt: "2026-09-04T01:02:03.000Z",
+          payload: {
+            dayId: template?.dayId ?? "",
+            sourceFingerprint: template?.sourceFingerprint,
+            sessionId: template?.id,
+            sessionExerciseIds: template?.exercises.map((item) => item.id),
+            setIds: template?.exercises.flatMap((item) =>
+              item.sets.map((set) => set.id),
+            ),
+            readiness: {
+              bodyWeightKg: null,
+              sleep: null,
+              fatigue: null,
+            },
+          },
+        },
+      ],
+    });
+    expect(result.results[0]?.status).toBe("conflict");
+    expect(
+      value.db
+        .prepare("SELECT id FROM workout_session WHERE id = ?")
+        .get(template?.id ?? ""),
+    ).toBeUndefined();
+  });
+
   it("creates an offline-started session and lease in the same batch", async () => {
     const value = fixture();
     currentDb = value.db;
@@ -1661,6 +1726,7 @@ describe("online workout session core", () => {
           occurredAt,
           payload: {
             dayId: template?.dayId ?? "",
+            sourceFingerprint: template?.sourceFingerprint,
             sessionId: template?.id,
             sessionExerciseIds: template?.exercises.map((item) => item.id),
             setIds: template?.exercises.flatMap((item) =>
@@ -1969,6 +2035,57 @@ describe("online workout session core", () => {
       ).rejects.toMatchObject({ status: 409 });
     });
 
+    it("preserves imported missing timestamps and rejects incomplete work edits", async () => {
+      const value = fixture();
+      currentDb = value.db;
+      const sessionId = insertHistoryRecord(
+        value.db,
+        50,
+        Date.parse("2026-09-05T01:00:00.000Z"),
+      );
+      const setId = "history-set-50";
+      value.db
+        .prepare(
+          "UPDATE set_log SET actualWeightGrams = NULL, actualRep = NULL, rpe = NULL, completedAt = NULL WHERE id = ?",
+        )
+        .run(setId);
+
+      await updateHistoryForOwner(
+        value.DB,
+        "owner-a",
+        updateHistoryInputSchema.parse({
+          sessionId,
+          expectedRevision: 1,
+          sets: [],
+          review: { note: "メモだけ" },
+        }),
+      );
+      expect(
+        value.db
+          .prepare("SELECT completedAt FROM set_log WHERE id = ?")
+          .get(setId),
+      ).toEqual({ completedAt: null });
+      await expect(
+        updateHistoryForOwner(
+          value.DB,
+          "owner-a",
+          updateHistoryInputSchema.parse({
+            sessionId,
+            expectedRevision: 2,
+            sets: [
+              {
+                setId,
+                status: "completed",
+                weightKg: null,
+                rep: null,
+                rpe: 8,
+              },
+            ],
+          }),
+        ),
+      ).rejects.toMatchObject({ status: 400 });
+    });
+
     it("requires restoring a cancellation before editing its history", async () => {
       const value = fixture();
       currentDb = value.db;
@@ -2085,6 +2202,26 @@ describe("online workout session core", () => {
           }),
         ),
       ).rejects.toMatchObject({ status: 400 });
+    });
+
+    it("uses earlier records from unselected cycles as the PR baseline", async () => {
+      const value = fixture();
+      currentDb = value.db;
+      insertHistoryRecord(value.db, 40, Date.parse("2026-09-07T14:00:00.000Z"));
+      insertHistoryRecord(value.db, 41, Date.parse("2026-09-08T14:00:00.000Z"));
+      const result = await getAnalyticsForOwner(
+        value.DB,
+        "owner-a",
+        getAnalyticsInputSchema.parse({
+          exerciseId: "exercise-press",
+          from: "2026-09-07",
+          to: "2026-09-08",
+          cycleIds: ["history-cycle-41"],
+        }),
+      );
+      expect(result.charts.repPr).toMatchObject([
+        { sessionId: "history-session-41", isBaseline: false, isPr: false },
+      ]);
     });
   });
 });

@@ -192,58 +192,51 @@ export async function getAnalyticsForOwner(
 
   let priorSets: AnalyticsSet[] = [];
   if (data.exerciseId) {
-    const priorRows = await all<{
-      weightMode: AnalyticsSet["weightMode"];
-      actualWeightGrams: number;
-      rep: number;
-    }>(
+    const priorRows = await all<AnalyticsRow>(
       db,
-      `SELECT weightMode, actualWeightGrams, MAX(rep) AS rep
-       FROM (
-         SELECT COALESCE(
-                  json_extract(se.exerciseSnapshot, '$.weightMode'), e.weightMode
-                ) AS weightMode,
-                sl.actualWeightGrams,
-                CASE WHEN COALESCE(
-                  json_extract(se.exerciseSnapshot, '$.weightMode'), e.weightMode
-                ) = 'unilateral'
-                  THEN MIN(sl.leftRep, sl.rightRep)
-                  ELSE sl.actualRep END AS rep
-         FROM set_log sl
-         JOIN session_exercise se ON se.id = sl.sessionExerciseId
-         JOIN workout_session ws ON ws.id = se.sessionId
-         JOIN exercise e ON e.id = se.exerciseId
-         WHERE ws.ownerId = ? AND ws.startedAt < ?
-           AND ws.status IN ('completed', 'partially-completed')
-           AND sl.kind = 'work' AND sl.status = 'completed'
-           AND se.exerciseId = ?
-       )
-       WHERE actualWeightGrams IS NOT NULL AND rep IS NOT NULL
-       GROUP BY weightMode, actualWeightGrams`,
+      `SELECT sl.id, ws.id AS sessionId, se.exerciseId, se.slotId,
+              ws.cycleId, ws.week, pd.orderIndex AS dayOrderIndex, ws.startedAt,
+              sl.status, ws.status AS sessionStatus, sl.kind, sl.orderIndex,
+              COALESCE(
+                json_extract(se.exerciseSnapshot, '$.weightMode'), e.weightMode
+              ) AS weightMode,
+              sl.actualWeightGrams, sl.actualRep, sl.leftRep, sl.rightRep,
+              sl.rpe,
+              CASE WHEN ws.status = 'partially-completed' AND EXISTS (
+                SELECT 1 FROM set_log pain
+                JOIN session_exercise stopped ON stopped.id = pain.sessionExerciseId
+                WHERE stopped.sessionId = ws.id
+                  AND pain.status = 'skipped' AND pain.skipReason = 'pain'
+              ) THEN 1 ELSE 0 END AS sessionPainStop
+       FROM set_log sl
+       JOIN session_exercise se ON se.id = sl.sessionExerciseId
+       JOIN workout_session ws ON ws.id = se.sessionId
+       JOIN program_day pd ON pd.id = ws.dayId
+       JOIN exercise e ON e.id = se.exerciseId
+       WHERE ws.ownerId = ? AND ws.startedAt < ?
+         AND ws.status IN ('completed', 'partially-completed')
+         AND sl.kind = 'work' AND sl.status = 'completed'
+         AND se.exerciseId = ?
+         AND (
+           ws.startedAt < ?${
+             data.cycleIds.length
+               ? ` OR ws.cycleId NOT IN (${data.cycleIds.map(() => "?").join(", ")})`
+               : ""
+           }
+         )
+      ORDER BY ws.startedAt, ws.id, sl.orderIndex, sl.id
+       LIMIT ?`,
       ownerId,
-      range.fromMs,
+      range.toMs,
       data.exerciseId,
+      range.fromMs,
+      ...data.cycleIds,
+      MAX_SET_ROWS + 1,
     );
-    priorSets = priorRows.map((row) => ({
-      id: `prior:${row.weightMode}:${row.actualWeightGrams}`,
-      sessionId: "prior",
-      exerciseId: data.exerciseId ?? "",
-      slotId: "prior",
-      cycleId: "prior",
-      week: 0,
-      dayOrderIndex: 0,
-      startedAt: range.fromMs - 1,
-      status: "completed",
-      sessionStatus: "completed",
-      kind: "work",
-      orderIndex: 0,
-      weightMode: row.weightMode,
-      actualWeightGrams: row.actualWeightGrams,
-      actualRep: row.weightMode === "unilateral" ? null : row.rep,
-      leftRep: row.weightMode === "unilateral" ? row.rep : null,
-      rightRep: row.weightMode === "unilateral" ? row.rep : null,
-      rpe: null,
-    }));
+    if (priorRows.length > MAX_SET_ROWS) {
+      badRequest("Too many sets; narrow the analytics range");
+    }
+    priorSets = priorRows.map(mapAnalyticsRow);
   }
 
   const bodyWeightRows = await all<{

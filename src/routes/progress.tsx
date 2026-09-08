@@ -116,6 +116,7 @@ function Chart({
                   <th className="px-2 py-2 font-normal">日時</th>
                   <th className="px-2 py-2 font-normal">値</th>
                   <th className="px-2 py-2 font-normal">詳細</th>
+                  <th className="px-2 py-2 font-normal">補足</th>
                 </tr>
               </thead>
               <tbody>
@@ -138,6 +139,130 @@ function Chart({
                             ? ""
                             : point.id,
                         }}
+                      >
+                        記録
+                      </Link>
+                    </td>
+                    <td className="px-2 py-2">{point.label || "－"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function OverlayChart({
+  points,
+}: {
+  points: readonly {
+    id: string;
+    sessionId: string;
+    cycleId: string;
+    x: string;
+    startedAt: number;
+    value: number;
+    rep: number;
+  }[];
+}) {
+  const width = 640;
+  const height = 220;
+  const padding = 28;
+  const xValues = [...new Set(points.map((point) => point.x))].sort(
+    (left, right) => left.localeCompare(right, undefined, { numeric: true }),
+  );
+  const cycles = [...new Set(points.map((point) => point.cycleId))];
+  const values = points.map((point) => point.value);
+  const min = values.length ? Math.min(...values) : 0;
+  const max = values.length ? Math.max(...values) : 1;
+  const span = max - min || 1;
+  const x = (value: string) =>
+    xValues.length === 1
+      ? width / 2
+      : padding +
+        (xValues.indexOf(value) / (xValues.length - 1)) * (width - padding * 2);
+  const y = (value: number) =>
+    height - padding - ((value - min) / span) * (height - padding * 2);
+  const colors = ["var(--accent)", "#d97706", "#0f766e"];
+
+  return (
+    <section className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5 xl:col-span-2">
+      <h2 className="font-medium">サイクル比較</h2>
+      {points.length === 0 ? (
+        <p className="mt-3 text-sm text-[var(--muted)]">
+          比較できる記録がありません。
+        </p>
+      ) : (
+        <>
+          <svg
+            className="mt-4 h-52 w-full overflow-visible"
+            viewBox={`0 0 ${width} ${height}`}
+            role="img"
+            aria-label={`サイクル比較。${points.length}件`}
+          >
+            {cycles.map((cycleId, cycleIndex) => {
+              const cyclePoints = points.filter(
+                (point) => point.cycleId === cycleId,
+              );
+              return (
+                <polyline
+                  key={cycleId}
+                  fill="none"
+                  stroke={colors[cycleIndex] ?? colors[0]}
+                  strokeWidth="3"
+                  points={cyclePoints
+                    .map((point) => `${x(point.x)},${y(point.value)}`)
+                    .join(" ")}
+                />
+              );
+            })}
+            {points.map((point) => (
+              <circle
+                key={point.id}
+                cx={x(point.x)}
+                cy={y(point.value)}
+                r="4"
+                fill="var(--foreground)"
+              >
+                <title>
+                  {point.cycleId} {point.x}: {point.value.toFixed(2)}kg /{" "}
+                  {point.rep}REP
+                </title>
+              </circle>
+            ))}
+          </svg>
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <caption className="sr-only">サイクル比較の数値</caption>
+              <thead className="text-[var(--muted)]">
+                <tr>
+                  <th className="px-2 py-2 font-normal">サイクル</th>
+                  <th className="px-2 py-2 font-normal">Week / Day</th>
+                  <th className="px-2 py-2 font-normal">値</th>
+                  <th className="px-2 py-2 font-normal">日時</th>
+                  <th className="px-2 py-2 font-normal">詳細</th>
+                </tr>
+              </thead>
+              <tbody>
+                {points.map((point) => (
+                  <tr
+                    key={`${point.id}-row`}
+                    className="border-t border-[var(--border)]"
+                  >
+                    <td className="px-2 py-2">{point.cycleId}</td>
+                    <td className="px-2 py-2">{point.x}</td>
+                    <td className="px-2 py-2">
+                      {point.value.toFixed(2)}kg / {point.rep}REP
+                    </td>
+                    <td className="px-2 py-2">{formatDate(point.startedAt)}</td>
+                    <td className="px-2 py-2">
+                      <Link
+                        className="text-[var(--accent)] underline"
+                        to="/history/$sessionId"
+                        params={{ sessionId: point.sessionId }}
                       >
                         記録
                       </Link>
@@ -209,13 +334,22 @@ function ProgressPage() {
     id: point.sessionId,
     startedAt: point.startedAt,
     value: point.rep,
-    label: point.isPr ? "PR" : point.isBaseline ? "基準" : "",
+    label: `${point.isPr ? "PR" : point.isBaseline ? "基準" : ""} / ${point.weightKg}kg`,
   }));
   const bodyWeight = analytics.charts.bodyWeight.map((point) => ({
     id: point.sessionId,
     startedAt: point.startedAt,
     value: point.weightKg,
     label: "",
+  }));
+  const overlay = analytics.charts.overlay.map((point) => ({
+    id: point.id,
+    sessionId: point.sessionId,
+    cycleId: point.cycleId,
+    x: point.x,
+    startedAt: point.startedAt,
+    value: point.weightKg,
+    rep: point.rep,
   }));
 
   return (
@@ -304,6 +438,7 @@ function ProgressPage() {
         {exerciseId ? (
           <Chart title="REP PR" points={repPr} valueLabel="REP" />
         ) : null}
+        {exerciseId ? <OverlayChart points={overlay} /> : null}
         <Chart title="体重" points={bodyWeight} valueLabel="kg" />
       </div>
       {exerciseId && analytics.charts.sameRpe.length > 0 ? (

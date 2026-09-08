@@ -252,6 +252,7 @@ export async function createWorkoutSourceFingerprint({
       id: set.id,
       sessionId: set.sessionId ?? null,
       ownerId: set.ownerId ?? null,
+      sessionRevision: set.sessionRevision ?? null,
       exerciseId: set.exerciseId ?? null,
       slotId: set.slotId ?? null,
       sessionStatus: set.sessionStatus ?? null,
@@ -586,6 +587,7 @@ export async function startWorkoutForOwner(
     db,
     `SELECT sl.id, ws.id AS sessionId, ws.ownerId, se.exerciseId, se.slotId,
             ws.status AS sessionStatus, ws.startedAt AS sessionStartedAt,
+            ws.revision AS sessionRevision,
             ws.endedAt AS sessionEndedAt,
             sl.kind, sl.status, sl.orderIndex, sl.actualWeightGrams, sl.actualRep,
             sl.leftRep, sl.rightRep, sl.rpe, sl.completedAt,
@@ -631,6 +633,62 @@ export async function startWorkoutForOwner(
       conflict("The workout proposal has changed");
     }
   }
+
+  const historyRevisionGuard = JSON.stringify(
+    [
+      ...new Map(
+        comparableHistory.flatMap((set) =>
+          set.sessionId && set.sessionRevision !== undefined
+            ? [[set.sessionId, set.sessionRevision] as const]
+            : [],
+        ),
+      ),
+    ]
+      .map(([sessionId, revision]) => ({ sessionId, revision }))
+      .sort((left, right) => left.sessionId.localeCompare(right.sessionId)),
+  );
+  const historyGuard = data.sourceFingerprint
+    ? `
+       AND NOT EXISTS (
+         SELECT 1 FROM workout_session current_history
+         WHERE current_history.ownerId = ?
+           AND current_history.status IN ('completed', 'partially-completed')
+           AND EXISTS (
+             SELECT 1 FROM set_log history_set
+             JOIN session_exercise history_exercise
+               ON history_exercise.id = history_set.sessionExerciseId
+             WHERE history_exercise.sessionId = current_history.id
+               AND history_set.status IN ('completed', 'skipped', 'missing')
+               AND history_set.kind = 'work'
+               AND history_exercise.exerciseId IN (${exerciseIds.map(() => "?").join(", ")})
+               AND history_exercise.slotId IN (${slotIds.map(() => "?").join(", ")})
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM json_each(?) expected_history
+             WHERE json_extract(expected_history.value, '$.sessionId') = current_history.id
+           )
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM json_each(?) expected_history
+         WHERE NOT EXISTS (
+           SELECT 1 FROM workout_session expected_session
+           WHERE expected_session.id = json_extract(expected_history.value, '$.sessionId')
+             AND expected_session.ownerId = ?
+             AND expected_session.revision = json_extract(expected_history.value, '$.revision')
+             AND expected_session.status IN ('completed', 'partially-completed')
+             AND EXISTS (
+               SELECT 1 FROM set_log history_set
+               JOIN session_exercise history_exercise
+                 ON history_exercise.id = history_set.sessionExerciseId
+               WHERE history_exercise.sessionId = expected_session.id
+                 AND history_set.status IN ('completed', 'skipped', 'missing')
+                 AND history_set.kind = 'work'
+                 AND history_exercise.exerciseId IN (${exerciseIds.map(() => "?").join(", ")})
+                 AND history_exercise.slotId IN (${slotIds.map(() => "?").join(", ")})
+             )
+         )
+       )`
+    : "";
 
   const now = sync?.occurredAt ?? Date.now();
   const sessionId = data.sessionId ?? crypto.randomUUID();
@@ -748,7 +806,7 @@ export async function startWorkoutForOwner(
            SELECT 1 FROM cycle
            WHERE id = ? AND ownerId = ? AND status = 'active'
              AND currentWeek = ?
-         )`,
+         )${historyGuard}`,
       )
       .bind(
         sessionId,
@@ -761,6 +819,18 @@ export async function startWorkoutForOwner(
         cycle.id,
         ownerId,
         cycle.currentWeek,
+        ...(data.sourceFingerprint
+          ? [
+              ownerId,
+              ...exerciseIds,
+              ...slotIds,
+              historyRevisionGuard,
+              historyRevisionGuard,
+              ownerId,
+              ...exerciseIds,
+              ...slotIds,
+            ]
+          : []),
       ),
   ];
   const readiness = data.readiness ?? {
@@ -835,7 +905,10 @@ export async function startWorkoutForOwner(
     );
   }
   try {
-    await commitWorkoutBatch(db, sync, statements);
+    const results = await commitWorkoutBatch(db, sync, statements);
+    if (!results[0]?.meta.changes) {
+      conflict("The workout proposal has changed");
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (message.includes("UNIQUE constraint failed")) {
@@ -1636,7 +1709,10 @@ export async function updateHistoryForOwner(
     let rpe = patchValue(edit.rpe, row.rpe);
     let skipReason = patchValue(edit.skipReason, row.skipReason);
     let skipNote = patchValue(edit.skipNote, row.skipNote);
-    let completedAt: number | null = row.completedAt ?? now;
+    let completedAt: number | null =
+      edit.status === "completed" && row.status !== "completed"
+        ? (row.completedAt ?? now)
+        : row.completedAt;
 
     if (edit.status === "skipped" || edit.status === "missing") {
       if (edit.status === "skipped" && !skipReason) {
@@ -1650,7 +1726,7 @@ export async function updateHistoryForOwner(
       leftRep = null;
       rightRep = null;
       rpe = null;
-      completedAt = row.completedAt ?? now;
+      completedAt = row.completedAt;
       if (edit.status === "missing") {
         skipReason = null;
         skipNote = null;
@@ -1672,6 +1748,12 @@ export async function updateHistoryForOwner(
       }
       const reps =
         row.weightMode === "unilateral" ? [leftRep, rightRep] : [actualRep];
+      if (
+        row.kind === "work" &&
+        (weightGrams === null || reps.some((rep) => rep === null))
+      ) {
+        badRequest("Completed work sets need weight and REP");
+      }
       if (
         reps.some(
           (rep) =>

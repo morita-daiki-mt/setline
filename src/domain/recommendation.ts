@@ -20,6 +20,7 @@ export type HistoricalSet = {
   exerciseId?: string | null;
   slotId?: string | null;
   sessionStatus?: string | null;
+  sessionRevision?: number | null;
   status?: string | null;
   kind?: string | null;
   orderIndex?: number | null;

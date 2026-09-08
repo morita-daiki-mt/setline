@@ -229,7 +229,8 @@ async function buildOfflineStartTemplate(
     .prepare(
       `SELECT sl.id, ws.id AS sessionId, ws.ownerId, se.exerciseId, se.slotId,
               ws.status AS sessionStatus, ws.endedAt AS sessionEndedAt,
-              ws.startedAt AS sessionStartedAt, sl.kind, sl.status,
+              ws.startedAt AS sessionStartedAt, ws.revision AS sessionRevision,
+              sl.kind, sl.status,
               sl.orderIndex, sl.actualWeightGrams, sl.actualRep, sl.leftRep,
               sl.rightRep, sl.rpe, sl.completedAt,
               CASE WHEN ws.status = 'partially-completed' AND EXISTS (
@@ -713,6 +714,9 @@ async function applyMutation(
     if (parsed.kind === "start-workout") {
       if (mutation.baseRevision !== 0) {
         conflict("A new workout must start from revision zero");
+      }
+      if (!parsed.data.sourceFingerprint) {
+        conflict("The workout proposal must be refreshed");
       }
       if (await ownedSession(db, ownerId, sessionId)) {
         conflict("The workout already exists");

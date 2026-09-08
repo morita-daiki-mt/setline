@@ -126,7 +126,11 @@ function WorkoutStart({
           }),
         ).startTemplate;
       }
-      if (!template || template.dayId !== dayId) {
+      if (
+        !template ||
+        template.dayId !== dayId ||
+        !template.sourceFingerprint
+      ) {
         throw new Error("Start template is unavailable");
       }
       await startOfflineWorkout(dashboard, template, readiness);

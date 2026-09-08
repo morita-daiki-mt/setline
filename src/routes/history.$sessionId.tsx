@@ -110,6 +110,7 @@ function HistoryDetail() {
   const router = useRouter();
   const [editing, setEditing] = useState(false);
   const [sets, setSets] = useState<DraftSet[]>([]);
+  const [initialSets, setInitialSets] = useState<DraftSet[]>([]);
   const [bodyWeight, setBodyWeight] = useState("");
   const [sleep, setSleep] = useState("");
   const [fatigue, setFatigue] = useState("");
@@ -142,7 +143,9 @@ function HistoryDetail() {
   const history = detail;
 
   function beginEdit() {
-    setSets(draftSets(history));
+    const nextSets = draftSets(history);
+    setSets(nextSets);
+    setInitialSets(nextSets);
     setBodyWeight(
       history.readiness?.bodyWeightGrams == null
         ? ""
@@ -173,12 +176,18 @@ function HistoryDetail() {
     setSaving(true);
     setError("");
     try {
+      const initialById = new Map(
+        initialSets.map((set) => [set.setId, JSON.stringify(set)]),
+      );
+      const changedSets = sets.filter(
+        (set) => initialById.get(set.setId) !== JSON.stringify(set),
+      );
       unwrapServerResponse(
         await updateHistory({
           data: {
             sessionId: history.id,
             expectedRevision: history.revision,
-            sets,
+            sets: changedSets,
             readiness: {
               bodyWeightKg: numberOrNull(bodyWeight),
               sleep: numberOrNull(sleep),
@@ -597,12 +606,21 @@ function HistoryDetail() {
                             <select
                               className={smallInputClass}
                               value={draft.status}
-                              onChange={(event) =>
+                              onChange={(event) => {
+                                const status = event.target
+                                  .value as DraftSet["status"];
                                 changeSet(set.id, {
-                                  status: event.target
-                                    .value as DraftSet["status"],
-                                })
-                              }
+                                  status,
+                                  skipReason:
+                                    status === "skipped"
+                                      ? (draft.skipReason ?? "time")
+                                      : null,
+                                  skipNote:
+                                    status === "skipped"
+                                      ? draft.skipNote
+                                      : null,
+                                });
+                              }}
                             >
                               {statuses.map((status) => (
                                 <option key={status} value={status}>
@@ -616,14 +634,17 @@ function HistoryDetail() {
                               <div className="grid gap-1">
                                 <select
                                   className={smallInputClass}
-                                  value={draft.skipReason ?? "time"}
-                                  onChange={(event) =>
+                                  value={draft.skipReason ?? ""}
+                                  onChange={(event) => {
+                                    const value = event.target.value;
                                     changeSet(set.id, {
-                                      skipReason: event.target
-                                        .value as DraftSet["skipReason"],
-                                    })
-                                  }
+                                      skipReason: value
+                                        ? (value as DraftSet["skipReason"])
+                                        : null,
+                                    });
+                                  }}
                                 >
+                                  <option value="">選択してください</option>
                                   {skipReasons.map((reason) => (
                                     <option key={reason} value={reason}>
                                       {skipLabels[reason]}

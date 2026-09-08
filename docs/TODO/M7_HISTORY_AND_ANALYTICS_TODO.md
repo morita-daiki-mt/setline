@@ -42,6 +42,10 @@ M6は完了済みを前提とする。
 - 進捗画面は依存ライブラリを追加せず、SVGグラフと同じ値のアクセシブルな表を表示する。
 - 履歴編集、分析値、古いtemplateの競合、M6のオンラインとオフライン動作を統合テストとE2Eで検証した。
 
+Astra lowレビューのローカル修正として、fingerprint検証後の履歴revision変化を開始batchの条件でも拒否し、旧形式の未同期startは競合として保持するようにした。
+completed work setの重量・REP欠損を拒否し、未変更の移行setを履歴メモ編集から再送せず、欠損completedAtを上書きしないようにした。
+cycleフィルター時のREP PR基準、サイクルoverlay、PRとREPの補足表示、スキップ理由の初期値も修正した。
+
 実装と検証結果は[GUIDE](../GUIDES/M7_HISTORY_AND_ANALYTICS.md)へ記録した。
 
 以下のコマンドを実行し、すべて成功した。
