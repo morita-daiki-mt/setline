@@ -55,4 +55,4 @@ jobs:
           pnpm exec wrangler d1 migrations apply setline --local --persist-to /tmp/setline-e2e
 
       - name: Run browser tests
-        run: pnpm test:e2e
+        run: PLAYWRIGHT_USE_PREVIEW=1 pnpm test:e2e

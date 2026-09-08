@@ -5,6 +5,16 @@ import {
   updateWorkoutInputSchema,
 } from "./workout-input";
 
+export const MAX_SYNC_PAYLOAD_BYTES = 256 * 1024;
+
+function jsonBytes(value: unknown) {
+  try {
+    return new TextEncoder().encode(JSON.stringify(value)).byteLength;
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+}
+
 const mutationEnvelopeSchema = z
   .object({
     clientMutationId: z.string().uuid(),
@@ -24,7 +34,21 @@ export const syncMutationsInputSchema = z
     deviceName: z.string().trim().min(1).max(100),
     mutations: z.array(mutationEnvelopeSchema).max(100),
   })
-  .strict();
+  .strict()
+  .superRefine((input, context) => {
+    input.mutations.forEach((mutation, index) => {
+      if (jsonBytes(mutation.payload) > MAX_SYNC_PAYLOAD_BYTES) {
+        context.addIssue({
+          code: "too_big",
+          maximum: MAX_SYNC_PAYLOAD_BYTES,
+          origin: "string",
+          path: ["mutations", index, "payload"],
+          inclusive: true,
+          message: "Sync payload is too large",
+        });
+      }
+    });
+  });
 
 export const transferSessionLeaseInputSchema = z
   .object({
