@@ -172,9 +172,23 @@ function OverlayChart({
   const width = 640;
   const height = 220;
   const padding = 28;
-  const xValues = [...new Set(points.map((point) => point.x))].sort(
-    (left, right) => left.localeCompare(right, undefined, { numeric: true }),
-  );
+  const observedPositions = points.flatMap((point) => {
+    const match = point.x.match(/^W(\d+) D(\d+)$/);
+    return match ? [{ week: Number(match[1]), day: Number(match[2]) }] : [];
+  });
+  const maxWeek = Math.max(...observedPositions.map((point) => point.week), 0);
+  const maxDay = Math.max(...observedPositions.map((point) => point.day), 0);
+  const xValues =
+    maxWeek > 0 && maxDay > 0
+      ? Array.from({ length: maxWeek }, (_, weekIndex) =>
+          Array.from(
+            { length: maxDay },
+            (_, dayIndex) => `W${weekIndex + 1} D${dayIndex + 1}`,
+          ),
+        ).flat()
+      : [...new Set(points.map((point) => point.x))].sort((left, right) =>
+          left.localeCompare(right, undefined, { numeric: true }),
+        );
   const series = [
     ...new Map(
       points.map((point) => [
