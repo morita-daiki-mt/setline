@@ -28,6 +28,7 @@ const migrations = [
   "0006_first_morg",
   "0007_overconfident_nova",
   "0008_hesitant_vulture",
+  "0009_sour_cable",
 ];
 
 const source: Provenance = {
@@ -124,7 +125,7 @@ function session(
           setCount: 2,
           repTarget: "8",
           targetRpe: "8",
-          rest: "90",
+          rest: "2分",
         },
         sets,
         techniques:
@@ -295,6 +296,11 @@ describe("normalized import writer", () => {
     expect(db.prepare("SELECT COUNT(*) AS count FROM set_log").get()).toEqual({
       count: 2,
     });
+    expect(db.prepare("SELECT restSeconds FROM set_log LIMIT 1").get()).toEqual(
+      {
+        restSeconds: 120,
+      },
+    );
     const detail = await getHistoryDetailForOwner(
       fixtureDb.DB,
       "owner-a",
@@ -390,6 +396,63 @@ describe("normalized import writer", () => {
       { entityType: "set", count: 4 },
       { entityType: "technique", count: 1 },
     ]);
+  });
+
+  it("does not resume a failed run with a different target mapping", async () => {
+    const fixtureDb = fixture();
+    db = fixtureDb.db;
+    db.exec(
+      "INSERT INTO cycle (id, ownerId, programId, startDate, currentWeek, status, createdAt) VALUES ('cycle-import-other', 'owner-a', 'program-import', '2026-08-01', 1, 'completed', 0)",
+    );
+    let batchCount = 0;
+    const failingDb = {
+      prepare: fixtureDb.DB.prepare,
+      batch: async (statements: D1PreparedStatement[]) => {
+        batchCount += 1;
+        if (batchCount === 2) throw new Error("injected session failure");
+        return fixtureDb.DB.batch(statements);
+      },
+    } as unknown as D1Database;
+    const sourceHash = "e".repeat(64);
+    await expect(
+      applyNormalizedImport({
+        db: failingDb,
+        ownerId: "owner-a",
+        input: input(sourceHash, true),
+        references: references(),
+      }),
+    ).rejects.toThrow("injected session failure");
+
+    const otherReferences = references();
+    otherReferences.cycleId = "cycle-import-other";
+    await expect(
+      applyNormalizedImport({
+        db: fixtureDb.DB,
+        ownerId: "owner-a",
+        input: input(sourceHash, true),
+        references: otherReferences,
+      }),
+    ).rejects.toMatchObject({ code: "invalid-reference" });
+  });
+
+  it("finishes an import that has no technique rows", async () => {
+    const fixtureDb = fixture();
+    db = fixtureDb.db;
+    const value = input("f".repeat(64));
+    const exercise = value.sessions[0]?.exercises[0];
+    if (!exercise) throw new Error("expected an exercise");
+    exercise.techniques = [];
+    value.counts.techniques = 0;
+    const result = await applyNormalizedImport({
+      db: fixtureDb.DB,
+      ownerId: "owner-a",
+      input: value,
+      references: references(),
+    });
+    expect(result.techniqueCount).toBe(0);
+    expect(db.prepare("SELECT status FROM workout_session").get()).toEqual({
+      status: "partially-completed",
+    });
   });
 
   it("rejects a different hash that overlaps an imported session", async () => {

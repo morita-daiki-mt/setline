@@ -44,6 +44,8 @@ export type ImportRegistrationResult = {
 type ExistingRun = {
   id: string;
   status: "processing" | "completed" | "failed";
+  cycleId: string | null;
+  referenceFingerprint: string | null;
   sessionCount: number;
   exerciseCount: number;
   setCount: number;
@@ -124,6 +126,34 @@ function integerIn(value: string | null) {
   return number === null ? null : Math.round(number);
 }
 
+function restSecondsIn(value: string | null) {
+  const number = numberIn(value);
+  if (number === null) return null;
+  return /分/.test(value ?? "") ? Math.round(number * 60) : Math.round(number);
+}
+
+async function referenceFingerprint(references: ImportReferences) {
+  const payload = {
+    cycleId: references.cycleId,
+    days: Object.entries(references.days)
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, day]) => ({
+        key,
+        dayId: day.dayId,
+        slots: Object.entries(day.slots)
+          .sort(([left], [right]) => left.localeCompare(right))
+          .map(([slotKey, slot]) => ({ slotKey, ...slot })),
+      })),
+  };
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(JSON.stringify(payload)),
+  );
+  return [...new Uint8Array(digest)]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
 function importedRecommendation(exercise: NormalizedExercise) {
   const firstCompleted = exercise.sets.find(
     (set) => set.status === "completed",
@@ -145,7 +175,7 @@ function importedRecommendation(exercise: NormalizedExercise) {
     leftReps: unilateral ? leftReps : null,
     rightReps: unilateral ? rightReps : null,
     targetRpe: numberIn(exercise.recommendation.targetRpe),
-    restSeconds: integerIn(exercise.recommendation.rest),
+    restSeconds: restSecondsIn(exercise.recommendation.rest),
     reasonCode: "no-comparable-history" as const,
     params: {},
     usedSetIds: [],
@@ -190,6 +220,7 @@ function exerciseProvenance(
     formulaResult: exercise.formulaResult,
     datePrecision: session.datePrecision,
     note: exercise.note,
+    recommendationRest: exercise.recommendation.rest,
   };
 }
 
@@ -405,7 +436,8 @@ async function validateReferences(
 async function runForHash(db: D1Database, ownerId: string, sourceHash: string) {
   return first<ExistingRun>(
     db,
-    `SELECT id, status, sessionCount, exerciseCount, setCount, techniqueCount
+    `SELECT id, status, cycleId, referenceFingerprint,
+            sessionCount, exerciseCount, setCount, techniqueCount
      FROM import_run WHERE ownerId = ? AND sourceHash = ?`,
     ownerId,
     sourceHash,
@@ -450,7 +482,7 @@ function setStatements(
 ) {
   const statements: D1PreparedStatement[] = [];
   const targetRpe = numberIn(exercise.recommendation.targetRpe);
-  const restSeconds = integerIn(exercise.recommendation.rest) ?? 0;
+  const restSeconds = restSecondsIn(exercise.recommendation.rest) ?? 0;
   for (const set of exercise.sets) {
     const id = entityId(runId, set.sourceKey);
     statements.push(
@@ -642,10 +674,10 @@ async function finishRun(
   const expected = expectedRecordCounts(input);
   const counts = await recordCounts(db, runId);
   if (
-    counts.session !== expected.session ||
-    counts.exercise !== expected.exercise ||
-    counts.set !== expected.set ||
-    counts.technique !== expected.technique
+    (counts.session ?? 0) !== expected.session ||
+    (counts.exercise ?? 0) !== expected.exercise ||
+    (counts.set ?? 0) !== expected.set ||
+    (counts.technique ?? 0) !== expected.technique
   ) {
     throw new ImportWriterError(
       "invalid-input",
@@ -715,6 +747,7 @@ export async function applyNormalizedImport({
   }
   validateCounts(input);
   await validateReferences(db, ownerId, input, references);
+  const targetFingerprint = await referenceFingerprint(references);
 
   let run = await runForHash(db, ownerId, input.sourceHash);
   if (run?.status === "completed") {
@@ -736,15 +769,18 @@ export async function applyNormalizedImport({
         .prepare(
           `INSERT INTO import_run
            (id, ownerId, sourceHash, schemaVersion, status,
+            cycleId, referenceFingerprint,
             sessionCount, exerciseCount, setCount, completedSetCount,
             missingSetCount, techniqueCount, warningSummary, createdAt)
-           VALUES (?, ?, ?, ?, 'processing', ?, ?, ?, ?, ?, ?, ?, ?)`,
+           VALUES (?, ?, ?, ?, 'processing', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
           runId,
           ownerId,
           input.sourceHash,
           input.schemaVersion,
+          references.cycleId,
+          targetFingerprint,
           input.counts.sessions,
           input.counts.exercises,
           input.counts.sets,
@@ -782,6 +818,16 @@ export async function applyNormalizedImport({
       "run-processing",
       "Import run could not be created",
     );
+  if (
+    run.status !== "completed" &&
+    (run.cycleId !== references.cycleId ||
+      run.referenceFingerprint !== targetFingerprint)
+  ) {
+    throw new ImportWriterError(
+      "invalid-reference",
+      "A failed import cannot resume with different references",
+    );
+  }
   if (run.status === "completed") {
     return {
       runId: run.id,

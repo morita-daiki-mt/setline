@@ -411,6 +411,8 @@ export const importRun = sqliteTable(
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
     sourceHash: text().notNull(),
+    cycleId: text(),
+    referenceFingerprint: text(),
     schemaVersion: integer().notNull(),
     status: text().notNull(),
     sessionCount: integer().notNull(),
