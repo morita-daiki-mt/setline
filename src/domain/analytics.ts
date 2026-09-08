@@ -47,6 +47,10 @@ export type RepPrPoint = AnalyticsPoint & {
 };
 export type SameRpePoint = AnalyticsPoint & { rpe: number };
 export type OverlayPoint = AnalyticsPoint & { x: string };
+type OverlaySeriesPoint = Pick<
+  OverlayPoint,
+  "id" | "cycleId" | "slotId" | "x" | "startedAt"
+>;
 export type BodyWeightPoint = {
   id: string;
   sessionId: string;
@@ -224,6 +228,64 @@ export function cycleOverlayPoints(sets: readonly AnalyticsSet[]) {
         ? [{ ...point, x: `W${set.week} D${set.dayOrderIndex + 1}` }]
         : [];
     });
+}
+
+export function overlaySeriesSegments<T extends OverlaySeriesPoint>(
+  points: readonly T[],
+  xValues: readonly string[],
+) {
+  const slotDays = new Map<string, Set<number>>();
+  for (const point of points) {
+    const match = point.x.match(/^W\d+ D(\d+)$/);
+    if (!match) continue;
+    const days = slotDays.get(point.slotId) ?? new Set<number>();
+    days.add(Number(match[1]));
+    slotDays.set(point.slotId, days);
+  }
+  const series = [
+    ...new Map(
+      points.map((point) => [
+        [point.cycleId, point.slotId].join(":"),
+        { cycleId: point.cycleId, slotId: point.slotId },
+      ]),
+    ).values(),
+  ];
+
+  return series.flatMap(({ cycleId, slotId }, seriesIndex) => {
+    const expectedXValues = xValues.filter((value) => {
+      const match = value.match(/^W\d+ D(\d+)$/);
+      return match !== null && slotDays.get(slotId)?.has(Number(match[1]));
+    });
+    const seriesPoints = points
+      .filter((point) => point.cycleId === cycleId && point.slotId === slotId)
+      .slice()
+      .sort(
+        (left, right) =>
+          expectedXValues.indexOf(left.x) - expectedXValues.indexOf(right.x) ||
+          left.startedAt - right.startedAt ||
+          left.id.localeCompare(right.id),
+      );
+    const segments: T[][] = [];
+    let segment: T[] = [];
+    let previousIndex = -2;
+    for (const point of seriesPoints) {
+      const pointIndex = expectedXValues.indexOf(point.x);
+      if (segment.length && pointIndex !== previousIndex + 1) {
+        segments.push(segment);
+        segment = [];
+      }
+      segment.push(point);
+      previousIndex = pointIndex;
+    }
+    if (segment.length) segments.push(segment);
+    return segments.map((segmentPoints, segmentIndex) => ({
+      cycleId,
+      slotId,
+      seriesIndex,
+      segmentIndex,
+      points: segmentPoints,
+    }));
+  });
 }
 
 export function bodyWeightPoints(

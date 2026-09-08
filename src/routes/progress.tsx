@@ -1,6 +1,7 @@
 import { Button } from "@heroui/react";
 import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { type FormEvent, useState } from "react";
+import { overlaySeriesSegments } from "#/domain/analytics";
 import { unwrapServerResponse } from "#/lib/server-response";
 import { getAnalytics } from "#/server/analytics-functions";
 
@@ -189,14 +190,7 @@ function OverlayChart({
       : [...new Set(points.map((point) => point.x))].sort((left, right) =>
           left.localeCompare(right, undefined, { numeric: true }),
         );
-  const series = [
-    ...new Map(
-      points.map((point) => [
-        [point.cycleId, point.slotId].join(":"),
-        { cycleId: point.cycleId, slotId: point.slotId },
-      ]),
-    ).values(),
-  ];
+  const lineSegments = overlaySeriesSegments(points, xValues);
   const values = points.map((point) => point.value);
   const min = values.length ? Math.min(...values) : 0;
   const max = values.length ? Math.max(...values) : 1;
@@ -225,43 +219,19 @@ function OverlayChart({
             role="img"
             aria-label={`サイクル比較。${points.length}件`}
           >
-            {series.flatMap(({ cycleId, slotId }, seriesIndex) => {
-              const seriesPoints = points
-                .filter(
-                  (point) =>
-                    point.cycleId === cycleId && point.slotId === slotId,
-                )
-                .sort(
-                  (left, right) =>
-                    xValues.indexOf(left.x) - xValues.indexOf(right.x) ||
-                    left.startedAt - right.startedAt ||
-                    left.id.localeCompare(right.id),
-                );
-              const segments: (typeof seriesPoints)[] = [];
-              let segment: typeof seriesPoints = [];
-              let previousIndex = -2;
-              for (const point of seriesPoints) {
-                const pointIndex = xValues.indexOf(point.x);
-                if (segment.length && pointIndex !== previousIndex + 1) {
-                  segments.push(segment);
-                  segment = [];
-                }
-                segment.push(point);
-                previousIndex = pointIndex;
-              }
-              if (segment.length) segments.push(segment);
-              return segments.map((segmentPoints, segmentIndex) => (
+            {lineSegments.map(
+              ({ cycleId, slotId, seriesIndex, segmentIndex, points }) => (
                 <polyline
                   key={[cycleId, slotId, segmentIndex].join(":")}
                   fill="none"
                   stroke={colors[seriesIndex] ?? colors[0]}
                   strokeWidth="3"
-                  points={segmentPoints
+                  points={points
                     .map((point) => [x(point.x), y(point.value)].join(","))
                     .join(" ")}
                 />
-              ));
-            })}
+              ),
+            )}
             {points.map((point) => (
               <circle
                 key={point.id}

@@ -4,6 +4,7 @@ import {
   bodyWeightPoints,
   e1rmKg,
   e1rmPoints,
+  overlaySeriesSegments,
   repPrPoints,
   weightRepPoints,
 } from "./analytics";
@@ -87,5 +88,69 @@ describe("analytics", () => {
         set("assistance", { weightMode: "assistance" }),
       ]),
     ).toEqual([]);
+  });
+
+  it("keeps overlay continuity within each slot", () => {
+    const points = [
+      {
+        id: "a1",
+        cycleId: "cycle",
+        slotId: "slot-a",
+        x: "W1 D1",
+        startedAt: 1,
+      },
+      {
+        id: "b1",
+        cycleId: "cycle",
+        slotId: "slot-b",
+        x: "W1 D2",
+        startedAt: 2,
+      },
+      {
+        id: "a2",
+        cycleId: "cycle",
+        slotId: "slot-a",
+        x: "W2 D1",
+        startedAt: 3,
+      },
+      {
+        id: "b2",
+        cycleId: "cycle",
+        slotId: "slot-b",
+        x: "W2 D2",
+        startedAt: 4,
+      },
+    ];
+    const xValues = ["W1 D1", "W1 D2", "W2 D1", "W2 D2"];
+
+    expect(
+      overlaySeriesSegments(points, xValues).map((segment) =>
+        segment.points.map((point) => point.x),
+      ),
+    ).toEqual([
+      ["W1 D1", "W2 D1"],
+      ["W1 D2", "W2 D2"],
+    ]);
+    expect(
+      overlaySeriesSegments(
+        [
+          {
+            id: "a1",
+            cycleId: "cycle",
+            slotId: "slot-a",
+            x: "W1 D1",
+            startedAt: 1,
+          },
+          {
+            id: "a3",
+            cycleId: "cycle",
+            slotId: "slot-a",
+            x: "W3 D1",
+            startedAt: 3,
+          },
+        ],
+        ["W1 D1", "W1 D2", "W2 D1", "W2 D2", "W3 D1", "W3 D2"],
+      ).map((segment) => segment.points.map((point) => point.x)),
+    ).toEqual([["W1 D1"], ["W3 D1"]]);
   });
 });
