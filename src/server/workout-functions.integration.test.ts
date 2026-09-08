@@ -1619,6 +1619,34 @@ describe("online workout session core", () => {
   });
 
   describe("history reads", () => {
+    it("only evaluates set statuses for the requested page", async () => {
+      const { db, DB } = fixture();
+      currentDb = db;
+      for (let index = 0; index < 23; index += 1) {
+        insertHistoryRecord(db, index, index);
+      }
+      let evaluated = 0;
+      db.function("observe_status", (status) => {
+        evaluated += 1;
+        return status;
+      });
+      db.exec(`ALTER TABLE set_log RENAME TO stored_set_log;
+        CREATE VIEW set_log AS
+        SELECT sessionExerciseId, observe_status(status) AS status FROM stored_set_log`);
+      const result = await getHistoryForOwner(
+        DB,
+        "owner-a",
+        getHistoryInputSchema.parse({ limit: 1 }),
+      );
+      expect(result.items[0]).toMatchObject({
+        id: "history-session-22",
+        completedSetCount: 1,
+        skipCount: 0,
+      });
+      // One displayed row plus the next-page sentinel, two status sums each.
+      expect(evaluated).toBe(4);
+    });
+
     it("paginates by startedAt and id without duplicates", async () => {
       const value = fixture();
       currentDb = value.db;
@@ -1729,6 +1757,19 @@ describe("online workout session core", () => {
         ).items.map((item) => item.id),
       ).toContain(afterId);
       expect(boundary.items.map((item) => item.id)).not.toContain(beforeId);
+      expect(
+        (
+          await getHistoryForOwner(
+            DB,
+            "owner-b",
+            getHistoryInputSchema.parse({
+              cycleId: "history-cycle-31",
+              includeCancelled: true,
+              cursor: { startedAt: Number.MAX_SAFE_INTEGER, id: afterId },
+            }),
+          )
+        ).items,
+      ).toEqual([]);
       expect(
         (
           await getHistoryForOwner(

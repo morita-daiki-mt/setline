@@ -1,4 +1,5 @@
-import { expect, test } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import { expect, type Route, test } from "@playwright/test";
 import { useWorkoutFixture } from "./support/auth";
 
 test("runs online workout state transitions", async ({
@@ -81,13 +82,85 @@ test("shows a completed workout in history and opens its snapshot", async ({
   await expect(
     page.getByRole("heading", { name: "履歴", exact: true }),
   ).toBeVisible();
-  const historyRow = page.getByRole("row").filter({ hasText: "Day E2E" });
-  await expect(historyRow).toBeVisible();
-  await historyRow.getByRole("link").click();
+  const historyLink = page.locator('a[href^="/history/"]:visible');
+  await expect(historyLink).toHaveCount(1);
+  await historyLink.click();
   await expect(
     page.getByRole("heading", { name: "履歴詳細", exact: true }),
   ).toBeVisible();
   await expect(
     page.getByRole("heading", { name: "E2Eプレス", exact: true }),
   ).toBeVisible();
+});
+
+test("keeps delayed history pages out of a new filter and renders missing readiness", async ({
+  context,
+  page,
+}, testInfo) => {
+  await useWorkoutFixture(context, testInfo);
+  execFileSync(
+    "pnpm",
+    [
+      "exec",
+      "wrangler",
+      "d1",
+      "execute",
+      "setline",
+      "--local",
+      "--persist-to",
+      "/tmp/setline-e2e",
+      "--command",
+      `WITH RECURSIVE numbers(n) AS (
+       VALUES(1) UNION ALL SELECT n + 1 FROM numbers WHERE n < 23
+     ) INSERT INTO workout_session
+       (id, ownerId, cycleId, dayId, week, status, startedAt, endedAt)
+       SELECT 'history-e2e-' || n, 'e2e-owner', 'e2e-cycle', 'e2e-day',
+              n, 'completed', 1788800400000 + n, 1788800460000 + n
+       FROM numbers`,
+    ],
+    { stdio: "ignore" },
+  );
+  await page.goto("/history");
+  await expect(page.locator('a[href^="/history/"]:visible')).toHaveCount(20);
+  let release!: () => void;
+  let intercepted!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const pending = new Promise<void>((resolve) => {
+    intercepted = resolve;
+  });
+  let delayed = false;
+  const delayPage = async (route: Route) => {
+    if (delayed || route.request().resourceType() !== "fetch") {
+      await route.continue();
+      return;
+    }
+    delayed = true;
+    intercepted();
+    await gate;
+    await route.continue();
+  };
+  await page.route("**/_serverFn/*", delayPage);
+  await page.getByRole("button", { name: "さらに表示" }).click();
+  await pending;
+  await page.getByLabel("サイクルID").fill("nonexistent-cycle");
+  await page.getByRole("button", { name: "絞り込む" }).click();
+  await expect(
+    page.getByText("条件に一致する履歴はありません。"),
+  ).toBeVisible();
+  const delayedResponse = page.waitForResponse((response) =>
+    response.url().includes("/_serverFn/"),
+  );
+  release();
+  expect((await delayedResponse).status()).toBe(200);
+  await page.unrouteAll({ behavior: "wait" });
+  await page.waitForLoadState("networkidle");
+  await expect(page.locator('a[href^="/history/"]:visible')).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "さらに表示" })).toHaveCount(0);
+  await page.goto("/history/history-e2e-1");
+  await expect(
+    page.getByRole("heading", { name: "履歴詳細", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("未入力", { exact: true })).toHaveCount(3);
 });

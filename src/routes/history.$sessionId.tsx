@@ -48,7 +48,7 @@ function formatDuration(startedAt: number, endedAt: number | null) {
 }
 
 function valueOrMissing(value: number | null | undefined, suffix = "") {
-  return value === null ? "未入力" : `${value}${suffix}`;
+  return value === null || value === undefined ? "未入力" : `${value}${suffix}`;
 }
 
 function HistoryDetail() {
@@ -132,11 +132,12 @@ function HistoryDetail() {
             <div className="flex justify-between gap-3">
               <dt>体重</dt>
               <dd>
-                {valueOrMissing(detail.readiness?.bodyWeightGrams ?? null)}
-                {detail.readiness?.bodyWeightGrams !== null &&
-                detail.readiness?.bodyWeightGrams !== undefined
-                  ? "g"
-                  : ""}
+                {valueOrMissing(
+                  detail.readiness?.bodyWeightGrams == null
+                    ? null
+                    : detail.readiness.bodyWeightGrams / 1000,
+                  "kg",
+                )}
               </dd>
             </div>
             <div className="flex justify-between gap-3">

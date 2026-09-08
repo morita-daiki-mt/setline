@@ -36,8 +36,13 @@ export const Route = createFileRoute("/history/")({
       履歴を読み込んでいます…
     </output>
   ),
-  component: HistoryIndex,
+  component: HistoryPage,
 });
+
+function HistoryPage() {
+  const search = Route.useSearch();
+  return <HistoryIndex key={JSON.stringify(search)} />;
+}
 
 const statusLabels = {
   "in-progress": "進行中",

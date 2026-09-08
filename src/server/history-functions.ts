@@ -112,12 +112,18 @@ export async function getHistoryForOwner(
 
   const rows = await all<HistoryRow>(
     db,
-    `SELECT ws.id, ws.revision, ws.startedAt, ws.endedAt, ws.status,
+    `WITH page AS (
+       SELECT ws.* FROM workout_session ws
+       WHERE ${conditions.join(" AND ")}
+       ORDER BY ws.startedAt DESC, ws.id DESC
+       LIMIT ?
+     )
+     SELECT ws.id, ws.revision, ws.startedAt, ws.endedAt, ws.status,
             ws.cycleId, ws.week, pd.name AS dayName,
             COALESCE(set_counts.completedSetCount, 0) AS completedSetCount,
             COALESCE(set_counts.skipCount, 0) AS skipCount,
             sr.bodyWeightGrams, substr(rv.note, 1, 100) AS noteExcerpt
-     FROM workout_session ws
+     FROM page ws
      JOIN program_day pd ON pd.id = ws.dayId
      LEFT JOIN session_readiness sr ON sr.sessionId = ws.id
      LEFT JOIN session_review rv ON rv.sessionId = ws.id
@@ -129,11 +135,10 @@ export async function getHistoryForOwner(
                 AS skipCount
        FROM session_exercise se
        JOIN set_log sl ON sl.sessionExerciseId = se.id
+       WHERE se.sessionId IN (SELECT id FROM page)
        GROUP BY se.sessionId
      ) set_counts ON set_counts.sessionId = ws.id
-     WHERE ${conditions.join(" AND ")}
-     ORDER BY ws.startedAt DESC, ws.id DESC
-     LIMIT ?`,
+     ORDER BY ws.startedAt DESC, ws.id DESC`,
     ...params,
     data.limit + 1,
   );

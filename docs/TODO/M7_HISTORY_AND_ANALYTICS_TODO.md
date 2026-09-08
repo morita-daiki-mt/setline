@@ -8,6 +8,7 @@ M6は完了済みを前提とする。
 
 ## 実施項目
 
+- [x] M7-1レビュー：owner境界、ページ単位の集計、フィルター変更時の競合、詳細の欠損表示を検証して修正する。
 - [x] M7-1：owner付き履歴一覧、cursor、フィルター、詳細と受入テスト。
 - [ ] M7-2：完了後編集、revision競合、取消と復元の接続。
 - [ ] M7-2：未開始templateのfingerprint、開始時の再確認、旧形式互換と競合テスト。
@@ -38,4 +39,7 @@ M6は完了済みを前提とする。
 - 履歴route、一覧、詳細、desktop E2Eを追加した。
 - `pnpm typecheck`、`pnpm lint`、`pnpm test`（13ファイル、79テスト）、`pnpm build`、previewの履歴E2E（2件）を実行し、成功した。
 
-完了時に `docs/GUIDES/M7_HISTORY_AND_ANALYTICS.md` を作成し、実行した検証結果を記録する。
+同日のレビューで、全履歴のset集計をページ単位に限定し、フィルター変更中の古い応答混入、詳細のundefined表示と体重単位を修正した。
+`pnpm test`（13ファイル、80テスト）、`pnpm typecheck`、`pnpm lint`、本番buildが成功した。
+previewの履歴E2EはPCとモバイルで成功し、遅延取得の成功応答を確認する強化後のテストも両方で成功した。
+実装と検証結果は[GUIDE](../GUIDES/M7_HISTORY_AND_ANALYTICS.md)へ記録した。
