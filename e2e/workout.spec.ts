@@ -2,6 +2,67 @@ import { execFileSync } from "node:child_process";
 import { expect, type Route, test } from "@playwright/test";
 import { useWorkoutFixture } from "./support/auth";
 
+test("keeps workout controls keyboard reachable at 320px", async ({
+  context,
+  page,
+}, testInfo) => {
+  await useWorkoutFixture(context, testInfo);
+  await page.setViewportSize({ width: 320, height: 844 });
+  await page.goto("/");
+
+  const start = page.getByRole("button", { name: "トレーニングを開始" });
+  await start.focus();
+  await expect(start).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("heading", { name: "セッション", exact: true }),
+  ).toBeVisible();
+
+  const rpeButton = page.getByRole("button", {
+    name: /セット 1 RPE 8で完了/,
+  });
+  await rpeButton.first().focus();
+  await expect(rpeButton.first()).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("セット 1 / completed")).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+});
+
+test("rejects cross-origin server-function requests", async ({
+  context,
+  page,
+}, testInfo) => {
+  await useWorkoutFixture(context, testInfo);
+  await page.goto("/");
+
+  let status = 0;
+  await page.route("**/_serverFn/*", async (route) => {
+    if (route.request().method() !== "POST") {
+      await route.continue();
+      return;
+    }
+    const response = await route.fetch({
+      headers: {
+        ...route.request().headers(),
+        origin: "https://evil.example",
+        "sec-fetch-site": "cross-site",
+      },
+    });
+    status = response.status();
+    await route.fulfill({ response });
+  });
+
+  await page.getByRole("button", { name: "トレーニングを開始" }).click();
+  await expect(
+    page.getByText("同期に失敗しました。通信を確認して再試行してください。"),
+  ).toBeVisible();
+  expect(status).toBe(403);
+});
+
 test("runs online workout state transitions", async ({
   context,
   page,

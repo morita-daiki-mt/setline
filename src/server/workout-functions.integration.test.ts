@@ -1456,6 +1456,45 @@ describe("online workout session core", () => {
     ).toEqual({ count: 0 });
   });
 
+  it("accepts a legacy outbox mutation without newer optional fields", async () => {
+    const value = fixture();
+    currentDb = value.db;
+    const started = await startWorkoutForOwner(value.DB, "owner-a", {
+      dayId: "day-1",
+      readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
+    });
+    const workout = (await getWorkoutDashboardForOwner(value.DB, "owner-a"))
+      .activeSession;
+    const set = workout?.exercises[0]?.sets.find(
+      (item) => item.kind === "work",
+    );
+    expect(set).toBeDefined();
+
+    const result = await syncMutationsForOwner(value.DB, "owner-a", {
+      deviceId: "00000000-0000-4000-8000-000000000051",
+      deviceName: "Legacy browser",
+      mutations: [
+        {
+          clientMutationId: "00000000-0000-4000-8000-000000000052",
+          deviceId: "00000000-0000-4000-8000-000000000051",
+          entityType: "set",
+          entityId: set?.id ?? "",
+          operation: "record-set",
+          baseRevision: 0,
+          occurredAt: new Date().toISOString(),
+          payload: {
+            sessionId: started.sessionId,
+            setId: set?.id ?? "",
+            action: "complete",
+            rpe: 8,
+          },
+        },
+      ],
+    });
+
+    expect(result.results[0]).toMatchObject({ status: "applied", revision: 1 });
+  });
+
   it("moves a lease only at the expected synchronized revision", async () => {
     const value = fixture();
     currentDb = value.db;
