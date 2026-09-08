@@ -51,7 +51,7 @@ cycleフィルター時のREP PR基準、サイクルoverlay、PRとREPの補足
 以下のコマンドを実行し、すべて成功した。
 
 - `pnpm generate-routes`
-- `pnpm test`（14ファイル、89テスト）
+- `pnpm test`（17ファイル、101テスト）
 - `pnpm typecheck`
 - `pnpm lint`
 - `pnpm build`

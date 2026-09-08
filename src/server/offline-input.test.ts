@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   MAX_SYNC_PAYLOAD_BYTES,
+  MAX_SYNC_REQUEST_BYTES,
   syncMutationsInputSchema,
 } from "./offline-input";
 
@@ -25,6 +26,20 @@ describe("sync mutation input limits", () => {
           payload: { note: "x".repeat(MAX_SYNC_PAYLOAD_BYTES) },
         },
       ],
+    });
+
+    expect(result.success).toBe(false);
+  });
+
+  it("rejects an oversized batch even when each payload is within its limit", () => {
+    const note = "x".repeat(Math.floor(MAX_SYNC_REQUEST_BYTES / 10) + 1);
+    const result = syncMutationsInputSchema.safeParse({
+      deviceId: envelope.deviceId,
+      deviceName: "test device",
+      mutations: Array.from({ length: 10 }, () => ({
+        ...envelope,
+        payload: { note },
+      })),
     });
 
     expect(result.success).toBe(false);

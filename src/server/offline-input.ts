@@ -6,6 +6,7 @@ import {
 } from "./workout-input";
 
 export const MAX_SYNC_PAYLOAD_BYTES = 256 * 1024;
+export const MAX_SYNC_REQUEST_BYTES = 2 * 1024 * 1024;
 
 function jsonBytes(value: unknown) {
   try {
@@ -36,6 +37,16 @@ export const syncMutationsInputSchema = z
   })
   .strict()
   .superRefine((input, context) => {
+    if (jsonBytes(input) > MAX_SYNC_REQUEST_BYTES) {
+      context.addIssue({
+        code: "too_big",
+        maximum: MAX_SYNC_REQUEST_BYTES,
+        origin: "string",
+        path: ["mutations"],
+        inclusive: true,
+        message: "Sync request is too large",
+      });
+    }
     input.mutations.forEach((mutation, index) => {
       if (jsonBytes(mutation.payload) > MAX_SYNC_PAYLOAD_BYTES) {
         context.addIssue({
