@@ -71,6 +71,13 @@
       "when": 1788886826189,
       "tag": "0009_sour_cable",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1788888183806,
+      "tag": "0010_spotty_the_hand",
+      "breakpoints": true
     }
   ]
 }

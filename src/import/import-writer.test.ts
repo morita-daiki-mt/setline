@@ -29,6 +29,7 @@ const migrations = [
   "0007_overconfident_nova",
   "0008_hesitant_vulture",
   "0009_sour_cable",
+  "0010_spotty_the_hand",
 ];
 
 const source: Provenance = {
@@ -431,6 +432,42 @@ describe("normalized import writer", () => {
         ownerId: "owner-a",
         input: input(sourceHash, true),
         references: otherReferences,
+      }),
+    ).rejects.toMatchObject({ code: "invalid-reference" });
+  });
+
+  it("does not resume a failed run with a different normalized result", async () => {
+    const fixtureDb = fixture();
+    db = fixtureDb.db;
+    let batchCount = 0;
+    const failingDb = {
+      prepare: fixtureDb.DB.prepare,
+      batch: async (statements: D1PreparedStatement[]) => {
+        batchCount += 1;
+        if (batchCount === 2) throw new Error("injected session failure");
+        return fixtureDb.DB.batch(statements);
+      },
+    } as unknown as D1Database;
+    const sourceHash = "g".repeat(64);
+    await expect(
+      applyNormalizedImport({
+        db: failingDb,
+        ownerId: "owner-a",
+        input: input(sourceHash, true),
+        references: references(),
+      }),
+    ).rejects.toThrow("injected session failure");
+
+    const changed = input(sourceHash, true);
+    const firstSet = changed.sessions[0]?.exercises[0]?.sets[0];
+    if (!firstSet) throw new Error("expected a normalized set");
+    firstSet.rep = 7;
+    await expect(
+      applyNormalizedImport({
+        db: fixtureDb.DB,
+        ownerId: "owner-a",
+        input: changed,
+        references: references(),
       }),
     ).rejects.toMatchObject({ code: "invalid-reference" });
   });

@@ -46,6 +46,7 @@ type ExistingRun = {
   status: "processing" | "completed" | "failed";
   cycleId: string | null;
   referenceFingerprint: string | null;
+  normalizedFingerprint: string | null;
   sessionCount: number;
   exerciseCount: number;
   setCount: number;
@@ -148,6 +149,16 @@ async function referenceFingerprint(references: ImportReferences) {
   const digest = await crypto.subtle.digest(
     "SHA-256",
     new TextEncoder().encode(JSON.stringify(payload)),
+  );
+  return [...new Uint8Array(digest)]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+async function normalizedFingerprint(input: NormalizedImport) {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(JSON.stringify(input)),
   );
   return [...new Uint8Array(digest)]
     .map((byte) => byte.toString(16).padStart(2, "0"))
@@ -436,7 +447,7 @@ async function validateReferences(
 async function runForHash(db: D1Database, ownerId: string, sourceHash: string) {
   return first<ExistingRun>(
     db,
-    `SELECT id, status, cycleId, referenceFingerprint,
+    `SELECT id, status, cycleId, referenceFingerprint, normalizedFingerprint,
             sessionCount, exerciseCount, setCount, techniqueCount
      FROM import_run WHERE ownerId = ? AND sourceHash = ?`,
     ownerId,
@@ -748,6 +759,7 @@ export async function applyNormalizedImport({
   validateCounts(input);
   await validateReferences(db, ownerId, input, references);
   const targetFingerprint = await referenceFingerprint(references);
+  const inputFingerprint = await normalizedFingerprint(input);
 
   let run = await runForHash(db, ownerId, input.sourceHash);
   if (run?.status === "completed") {
@@ -768,11 +780,11 @@ export async function applyNormalizedImport({
       await db
         .prepare(
           `INSERT INTO import_run
-           (id, ownerId, sourceHash, schemaVersion, status,
-            cycleId, referenceFingerprint,
+            (id, ownerId, sourceHash, schemaVersion, status,
+            cycleId, referenceFingerprint, normalizedFingerprint,
             sessionCount, exerciseCount, setCount, completedSetCount,
             missingSetCount, techniqueCount, warningSummary, createdAt)
-           VALUES (?, ?, ?, ?, 'processing', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           VALUES (?, ?, ?, ?, 'processing', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
           runId,
@@ -781,6 +793,7 @@ export async function applyNormalizedImport({
           input.schemaVersion,
           references.cycleId,
           targetFingerprint,
+          inputFingerprint,
           input.counts.sessions,
           input.counts.exercises,
           input.counts.sets,
@@ -821,7 +834,8 @@ export async function applyNormalizedImport({
   if (
     run.status !== "completed" &&
     (run.cycleId !== references.cycleId ||
-      run.referenceFingerprint !== targetFingerprint)
+      run.referenceFingerprint !== targetFingerprint ||
+      run.normalizedFingerprint !== inputFingerprint)
   ) {
     throw new ImportWriterError(
       "invalid-reference",

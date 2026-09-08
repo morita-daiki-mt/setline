@@ -35,6 +35,7 @@ const migrations = [
   "0007_overconfident_nova",
   "0008_hesitant_vulture",
   "0009_sour_cable",
+  "0010_spotty_the_hand",
 ];
 
 function selectionSnapshot({

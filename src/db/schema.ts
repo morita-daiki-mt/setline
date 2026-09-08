@@ -413,6 +413,7 @@ export const importRun = sqliteTable(
     sourceHash: text().notNull(),
     cycleId: text(),
     referenceFingerprint: text(),
+    normalizedFingerprint: text(),
     schemaVersion: integer().notNull(),
     status: text().notNull(),
     sessionCount: integer().notNull(),
