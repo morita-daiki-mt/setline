@@ -2224,5 +2224,29 @@ describe("online workout session core", () => {
         { sessionId: "history-session-41", isBaseline: false, isPr: false },
       ]);
     });
+
+    it("aggregates large history before the selected range", async () => {
+      const value = fixture();
+      currentDb = value.db;
+      const startedAt = Date.parse("2026-09-07T14:00:00.000Z");
+      insertHistoryRecord(value.db, 40, startedAt);
+      const insertSet = value.db.prepare(
+        "INSERT INTO set_log (id, sessionExerciseId, kind, orderIndex, status, actualWeightGrams, actualRep, completedAt) VALUES (?, 'history-exercise-40', 'work', ?, 'completed', 20000, 8, ?)",
+      );
+      for (let index = 1; index <= 10_000; index += 1) {
+        insertSet.run(`history-extra-${index}`, index, startedAt + 60_000);
+      }
+
+      const result = await getAnalyticsForOwner(
+        value.DB,
+        "owner-a",
+        getAnalyticsInputSchema.parse({
+          exerciseId: "exercise-press",
+          from: "2026-09-08",
+          to: "2026-09-08",
+        }),
+      );
+      expect(result.charts.repPr).toEqual([]);
+    });
   });
 });

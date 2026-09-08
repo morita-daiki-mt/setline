@@ -45,13 +45,15 @@ M6は完了済みを前提とする。
 Astra lowレビューのローカル修正として、fingerprint検証後の履歴revision変化を開始batchの条件でも拒否し、旧形式の未同期startは競合として保持するようにした。
 completed work setの重量・REP欠損を拒否し、未変更の移行setを履歴メモ編集から再送せず、欠損completedAtを上書きしないようにした。
 cycleフィルター時のREP PR基準、サイクルoverlay、PRとREPの補足表示、スキップ理由の初期値も修正した。
+サイクルoverlayはslot単位に系列を分け、欠損したWeek/Dayを線で接続しないようにした。
+期間より前のREP PR履歴は重量形式と重量ごとの最大REPへ集約し、履歴件数が多くても表示期間の検索を拒否しないようにした。
 
 実装と検証結果は[GUIDE](../GUIDES/M7_HISTORY_AND_ANALYTICS.md)へ記録した。
 
 以下のコマンドを実行し、すべて成功した。
 
 - `pnpm generate-routes`
-- `pnpm test`（17ファイル、102テスト）
+- `pnpm test`（17ファイル、104テスト）
 - `pnpm typecheck`
 - `pnpm lint`
 - `pnpm build`

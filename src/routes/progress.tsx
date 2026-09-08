@@ -162,6 +162,7 @@ function OverlayChart({
     id: string;
     sessionId: string;
     cycleId: string;
+    slotId: string;
     x: string;
     startedAt: number;
     value: number;
@@ -174,7 +175,14 @@ function OverlayChart({
   const xValues = [...new Set(points.map((point) => point.x))].sort(
     (left, right) => left.localeCompare(right, undefined, { numeric: true }),
   );
-  const cycles = [...new Set(points.map((point) => point.cycleId))];
+  const series = [
+    ...new Map(
+      points.map((point) => [
+        [point.cycleId, point.slotId].join(":"),
+        { cycleId: point.cycleId, slotId: point.slotId },
+      ]),
+    ).values(),
+  ];
   const values = points.map((point) => point.value);
   const min = values.length ? Math.min(...values) : 0;
   const max = values.length ? Math.max(...values) : 1;
@@ -203,21 +211,42 @@ function OverlayChart({
             role="img"
             aria-label={`サイクル比較。${points.length}件`}
           >
-            {cycles.map((cycleId, cycleIndex) => {
-              const cyclePoints = points.filter(
-                (point) => point.cycleId === cycleId,
-              );
-              return (
+            {series.flatMap(({ cycleId, slotId }, seriesIndex) => {
+              const seriesPoints = points
+                .filter(
+                  (point) =>
+                    point.cycleId === cycleId && point.slotId === slotId,
+                )
+                .sort(
+                  (left, right) =>
+                    xValues.indexOf(left.x) - xValues.indexOf(right.x) ||
+                    left.startedAt - right.startedAt ||
+                    left.id.localeCompare(right.id),
+                );
+              const segments: (typeof seriesPoints)[] = [];
+              let segment: typeof seriesPoints = [];
+              let previousIndex = -2;
+              for (const point of seriesPoints) {
+                const pointIndex = xValues.indexOf(point.x);
+                if (segment.length && pointIndex !== previousIndex + 1) {
+                  segments.push(segment);
+                  segment = [];
+                }
+                segment.push(point);
+                previousIndex = pointIndex;
+              }
+              if (segment.length) segments.push(segment);
+              return segments.map((segmentPoints, segmentIndex) => (
                 <polyline
-                  key={cycleId}
+                  key={[cycleId, slotId, segmentIndex].join(":")}
                   fill="none"
-                  stroke={colors[cycleIndex] ?? colors[0]}
+                  stroke={colors[seriesIndex] ?? colors[0]}
                   strokeWidth="3"
-                  points={cyclePoints
-                    .map((point) => `${x(point.x)},${y(point.value)}`)
+                  points={segmentPoints
+                    .map((point) => [x(point.x), y(point.value)].join(","))
                     .join(" ")}
                 />
-              );
+              ));
             })}
             {points.map((point) => (
               <circle
@@ -228,8 +257,8 @@ function OverlayChart({
                 fill="var(--foreground)"
               >
                 <title>
-                  {point.cycleId} {point.x}: {point.value.toFixed(2)}kg /{" "}
-                  {point.rep}REP
+                  {point.cycleId} {point.slotId} {point.x}:{" "}
+                  {point.value.toFixed(2)}kg / {point.rep}REP
                 </title>
               </circle>
             ))}
@@ -240,6 +269,7 @@ function OverlayChart({
               <thead className="text-[var(--muted)]">
                 <tr>
                   <th className="px-2 py-2 font-normal">サイクル</th>
+                  <th className="px-2 py-2 font-normal">スロット</th>
                   <th className="px-2 py-2 font-normal">Week / Day</th>
                   <th className="px-2 py-2 font-normal">値</th>
                   <th className="px-2 py-2 font-normal">日時</th>
@@ -253,6 +283,7 @@ function OverlayChart({
                     className="border-t border-[var(--border)]"
                   >
                     <td className="px-2 py-2">{point.cycleId}</td>
+                    <td className="px-2 py-2">{point.slotId}</td>
                     <td className="px-2 py-2">{point.x}</td>
                     <td className="px-2 py-2">
                       {point.value.toFixed(2)}kg / {point.rep}REP
@@ -346,6 +377,7 @@ function ProgressPage() {
     id: point.id,
     sessionId: point.sessionId,
     cycleId: point.cycleId,
+    slotId: point.slotId,
     x: point.x,
     startedAt: point.startedAt,
     value: point.weightKg,
