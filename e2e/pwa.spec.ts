@@ -153,3 +153,90 @@ test("starts and finishes a workout offline before synchronizing", async ({
   await page.reload();
   await expect(page.getByText(/partially-completed/)).toBeVisible();
 });
+
+test("reopens a v1 database with a legacy outbox payload", async ({
+  context,
+  page,
+}, testInfo) => {
+  test.skip(
+    process.env.PLAYWRIGHT_USE_PREVIEW !== "1",
+    "PWA E2E requires the built preview server",
+  );
+  await useWorkoutFixture(context, testInfo);
+  await page.goto("/");
+  await page.getByRole("button", { name: "トレーニングを開始" }).click();
+  await expect(
+    page.getByRole("heading", { name: "セッション", exact: true }),
+  ).toBeVisible();
+
+  await context.setOffline(true);
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        const request = indexedDB.open("setline-offline");
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const db = request.result;
+          const transaction = db.transaction("outbox", "readwrite");
+          transaction.objectStore("outbox").put({
+            clientMutationId: "00000000-0000-4000-8000-000000000061",
+            deviceId: "00000000-0000-4000-8000-000000000062",
+            entityType: "set",
+            entityId: "00000000-0000-4000-8000-000000000063",
+            operation: "record-set",
+            baseRevision: 0,
+            occurredAt: "2026-09-09T00:00:00.000Z",
+            payload: {
+              sessionId: "00000000-0000-4000-8000-000000000064",
+              setId: "00000000-0000-4000-8000-000000000063",
+              action: "complete",
+              rpe: 8,
+            },
+            sequence: Date.now(),
+          });
+          transaction.oncomplete = () => {
+            db.close();
+            resolve();
+          };
+          transaction.onerror = () => {
+            db.close();
+            reject(transaction.error);
+          };
+        };
+      }),
+  );
+
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(
+    page.getByRole("heading", { name: "セッション", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText(/オフライン・端末保存済み（未同期1件）|同期に失敗しました/),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(
+      () =>
+        new Promise<unknown>((resolve, reject) => {
+          const request = indexedDB.open("setline-offline");
+          request.onerror = () => reject(request.error);
+          request.onsuccess = () => {
+            const db = request.result;
+            const get = db
+              .transaction("outbox", "readonly")
+              .objectStore("outbox")
+              .get("00000000-0000-4000-8000-000000000061");
+            get.onerror = () => reject(get.error);
+            get.onsuccess = () => {
+              db.close();
+              resolve(get.result?.payload);
+            };
+          };
+        }),
+    ),
+  ).toEqual({
+    sessionId: "00000000-0000-4000-8000-000000000064",
+    setId: "00000000-0000-4000-8000-000000000063",
+    action: "complete",
+    rpe: 8,
+  });
+});
