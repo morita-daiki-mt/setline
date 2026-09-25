@@ -67,8 +67,18 @@ export class SetlineOfflineDatabase extends Dexie {
 
 let database: SetlineOfflineDatabase | null = null;
 
+export const DEVICE_SIGNED_OUT_KEY = "setline-device-signed-out";
+export const DEVICE_SIGN_OUT_PENDING = "pending";
+
+function assertOfflineAccess() {
+  if (localStorage.getItem(DEVICE_SIGNED_OUT_KEY)) {
+    throw new Error("Offline storage is locked after sign-out");
+  }
+}
+
 export function getOfflineDatabase() {
   if (typeof indexedDB === "undefined") return null;
+  if (localStorage.getItem(DEVICE_SIGNED_OUT_KEY)) return null;
   if (!database) database = new SetlineOfflineDatabase();
   return database;
 }
@@ -88,6 +98,7 @@ async function selectOwner(db: SetlineOfflineDatabase, ownerId: string) {
         db.meta.clear(),
       ]);
       await db.meta.put({ key: "owner", value: ownerId });
+      assertOfflineAccess();
     },
   );
 }
@@ -119,7 +130,10 @@ export async function getDeviceIdentity(ownerId?: string) {
         : "ブラウザ",
     ownerId: selectedOwner,
   };
-  await db.meta.put({ key: "device", value: JSON.stringify(identity) });
+  await db.transaction("rw", db.meta, async () => {
+    assertOfflineAccess();
+    await db.meta.put({ key: "device", value: JSON.stringify(identity) });
+  });
   return identity;
 }
 
@@ -150,6 +164,7 @@ export async function saveDashboard(
       } else {
         await db.activeSession.clear();
       }
+      assertOfflineAccess();
     },
   );
 }
@@ -349,6 +364,7 @@ export async function queueOfflineMutation(
     "rw",
     [db.bootstrap, db.activeSession, db.outbox, db.meta],
     async () => {
+      assertOfflineAccess();
       const previousSequence = Number(
         (await db.meta.get("outboxSequence"))?.value ?? "0",
       );
@@ -453,6 +469,15 @@ export async function listOfflineConflicts() {
   return db ? db.conflicts.orderBy("createdAt").toArray() : [];
 }
 
+export async function getSignOutCounts() {
+  if (!database) database = new SetlineOfflineDatabase();
+  const db = database;
+  return db.transaction("r", [db.outbox, db.conflicts], async () => ({
+    pending: await db.outbox.count(),
+    conflicts: await db.conflicts.count(),
+  }));
+}
+
 export async function removeOutboxMutation(clientMutationId: string) {
   const db = getOfflineDatabase();
   if (db) await db.outbox.delete(clientMutationId);
@@ -462,14 +487,17 @@ export async function saveOfflineConflict(conflict: OfflineConflict) {
   const db = getOfflineDatabase();
   if (!db) return;
   await db.transaction("rw", [db.conflicts, db.outbox], async () => {
+    assertOfflineAccess();
     await db.conflicts.put(conflict);
     await db.outbox.delete(conflict.clientMutationId);
   });
 }
 
 export async function clearOfflineData() {
-  const db = getOfflineDatabase();
-  if (!db) return;
+  if (typeof indexedDB === "undefined") return;
+  // Cleanup must also work after offline access has been disabled by sign-out.
+  if (!database) database = new SetlineOfflineDatabase();
+  const db = database;
   await db.transaction(
     "rw",
     [db.bootstrap, db.activeSession, db.outbox, db.conflicts, db.meta],

@@ -1,5 +1,13 @@
+# Wait 48 hours before resolving newly published registry versions.
+minimumReleaseAge: 2880
+
 allowBuilds:
   esbuild: true
   lightningcss: true
   sharp: true
   workerd: true
+
+# Remove these overrides when upstream dependencies require patched releases.
+overrides:
+  "esbuild@<0.25.0": 0.25.12
+  "sharp@<0.35.4": 0.35.4

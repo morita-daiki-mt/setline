@@ -3,6 +3,11 @@ import { IconBrandGithub } from "@tabler/icons-react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 import { authClient } from "#/lib/auth-client";
+import {
+  clearOfflineData,
+  DEVICE_SIGN_OUT_PENDING,
+  DEVICE_SIGNED_OUT_KEY,
+} from "#/offline/indexed-db";
 
 export const Route = createFileRoute("/login")({
   validateSearch: (search: Record<string, unknown>) => ({
@@ -14,15 +19,27 @@ export const Route = createFileRoute("/login")({
 function Login() {
   const { error } = Route.useSearch();
   const [pending, setPending] = useState(false);
+  const [failure, setFailure] = useState(false);
 
   async function signIn() {
     setPending(true);
-    const result = await authClient.signIn.social({
-      provider: "github",
-      callbackURL: "/",
-      errorCallbackURL: "/login",
-    });
-    if (result.error) setPending(false);
+    setFailure(false);
+    try {
+      const signOutState = localStorage.getItem(DEVICE_SIGNED_OUT_KEY);
+      if (signOutState && signOutState !== DEVICE_SIGN_OUT_PENDING) {
+        await clearOfflineData();
+        localStorage.removeItem(DEVICE_SIGNED_OUT_KEY);
+      }
+      const result = await authClient.signIn.social({
+        provider: "github",
+        callbackURL: "/",
+        errorCallbackURL: "/login",
+      });
+      if (result.error) throw new Error("Sign-in failed");
+    } catch {
+      setFailure(true);
+      setPending(false);
+    }
   }
 
   return (
@@ -38,6 +55,11 @@ function Login() {
         {error ? (
           <p role="alert" className="mt-4 text-sm text-red-300">
             このGitHubアカウントではログインできません。
+          </p>
+        ) : null}
+        {failure ? (
+          <p role="alert">
+            ログインを開始できませんでした。再試行してください。
           </p>
         ) : null}
         <Button

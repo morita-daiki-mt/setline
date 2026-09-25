@@ -3,6 +3,8 @@ import { serverEnvSchema } from "./env";
 
 export type AppEnv = {
   DB: D1Database;
+  BASIC_AUTH_USERNAME: string;
+  BASIC_AUTH_PASSWORD: string;
   BETTER_AUTH_SECRET: string;
   BETTER_AUTH_URL: string;
   GITHUB_CLIENT_ID: string;

@@ -5,7 +5,7 @@ import type { BrowserContext, TestInfo } from "@playwright/test";
 
 const token = "e2e-session-token";
 
-function testEnv(name: string) {
+export function testEnv(name: string) {
   const match = readFileSync(".dev.vars", "utf8").match(
     new RegExp(`^${name}=(.*)$`, "m"),
   );
