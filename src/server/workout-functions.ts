@@ -247,7 +247,15 @@ export async function createWorkoutSourceFingerprint({
     programId,
     week,
     dayId,
-    selections: selections.map((selection) => ({ ...selection })),
+    selections: selections.map((selection) => ({
+      slotId: selection.slotId,
+      exerciseId: selection.exerciseId,
+      snapshot: selection.snapshot,
+      targetWeek: selection.targetWeek,
+      weightGrams: selection.weightGrams,
+      rep: selection.rep,
+      targetRpe: selection.targetRpe,
+    })),
     history: history.map((set) => ({
       id: set.id,
       sessionId: set.sessionId ?? null,
@@ -538,6 +546,7 @@ export async function startWorkoutForOwner(
   if (completed) conflict("The selected day is already completed");
 
   const selections = await all<{
+    selectionRowId: string;
     slotId: string;
     exerciseId: string;
     snapshot: string;
@@ -547,7 +556,8 @@ export async function startWorkoutForOwner(
     targetRpe: number | null;
   }>(
     db,
-    `SELECT css.slotId, css.exerciseId, css.snapshot, ct.week AS targetWeek,
+    `SELECT css.id AS selectionRowId, css.slotId, css.exerciseId,
+            css.snapshot, ct.week AS targetWeek,
             ct.weightGrams, ct.rep, ct.targetRpe
      FROM cycle_slot_selection css
      JOIN exercise_slot es ON es.id = css.slotId
@@ -568,6 +578,10 @@ export async function startWorkoutForOwner(
     day.id,
   );
   if (selections.length === 0) badRequest("The selected day has no exercises");
+  const selectionRowIds = selections
+    .map((selection) => selection.selectionRowId)
+    .sort()
+    .join(",");
   if (
     selections.some(
       (selection) =>
@@ -806,7 +820,12 @@ export async function startWorkoutForOwner(
            SELECT 1 FROM cycle
            WHERE id = ? AND ownerId = ? AND status = 'active'
              AND currentWeek = ?
-         )${historyGuard}`,
+         )
+           AND (SELECT group_concat(id, ',') FROM (
+             SELECT css.id FROM cycle_slot_selection css
+             JOIN exercise_slot es ON es.id = css.slotId
+             WHERE css.cycleId = ? AND es.dayId = ? ORDER BY css.id
+           )) = ?${historyGuard}`,
       )
       .bind(
         sessionId,
@@ -819,6 +838,9 @@ export async function startWorkoutForOwner(
         cycle.id,
         ownerId,
         cycle.currentWeek,
+        cycle.id,
+        day.id,
+        selectionRowIds,
         ...(data.sourceFingerprint
           ? [
               ownerId,

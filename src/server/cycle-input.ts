@@ -153,9 +153,16 @@ export const confirmCycleInputSchema = z.object({
     .max(MAX_PROGRAM_SLOTS),
 });
 
+export const updateWeekOneMenuInputSchema = confirmCycleInputSchema
+  .pick({ removedSlotIds: true, selections: true })
+  .extend({ cycleId: z.string().trim().min(1) });
+
 export type ManageExerciseInput = z.output<typeof manageExerciseInputSchema>;
 export type CreateProgramInput = z.output<typeof createProgramInputSchema>;
 export type ConfirmCycleInput = z.output<typeof confirmCycleInputSchema>;
+export type UpdateWeekOneMenuInput = z.output<
+  typeof updateWeekOneMenuInputSchema
+>;
 export type ManageIntensityRuleInput = z.output<
   typeof manageIntensityRuleInputSchema
 >;

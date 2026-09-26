@@ -27,6 +27,8 @@ import {
   type ManageIntensityRuleInput,
   manageExerciseInputSchema,
   manageIntensityRuleInputSchema,
+  type UpdateWeekOneMenuInput,
+  updateWeekOneMenuInputSchema,
 } from "./cycle-input";
 
 type ExerciseRow = {
@@ -616,6 +618,57 @@ export async function makeCycleDraft(
   };
 }
 
+export async function getWeekOneMenuForOwner(DB: D1Database, ownerId: string) {
+  const cycle = await first<{ id: string; programId: string }>(
+    DB,
+    `SELECT id, programId FROM cycle
+     WHERE ownerId = ? AND status = 'active' AND currentWeek = 1 LIMIT 1`,
+    ownerId,
+  );
+  if (!cycle) return null;
+  const draft = await makeCycleDraft(DB, ownerId, cycle.programId);
+  const program = draft.program;
+  if (!program) notFound("Program not found");
+  const current = await previousSelections(DB, ownerId, cycle.id);
+  const bySlot = new Map(current.map((row) => [row.slotId, row]));
+  return {
+    cycleId: cycle.id,
+    removedSlotIds: program.days.flatMap((day) =>
+      day.slots.filter((slot) => !bySlot.has(slot.id)).map((slot) => slot.id),
+    ),
+    draft: {
+      ...draft,
+      program: {
+        ...program,
+        days: program.days.map((day) => ({
+          ...day,
+          slots: day.slots.map((slot) => {
+            const saved = bySlot.get(slot.id);
+            return {
+              ...slot,
+              selectedExerciseId: saved?.exerciseId ?? null,
+              inherited: false,
+              recommendation: null,
+              target: {
+                weightKg: (saved?.weightGrams ?? 0) / 1000,
+                rep: saved?.rep ?? slot.repMin,
+                targetRpe: saved ? saved.targetRpe : slot.targetRpe,
+              },
+            };
+          }),
+        })),
+      },
+    },
+  };
+}
+
+export const getWeekOneMenu = createServerFn({ method: "GET" })
+  .middleware([ownerMiddleware])
+  .handler(async ({ context }) => {
+    const DB = await runtimeDb();
+    return getWeekOneMenuForOwner(DB, context.ownerId);
+  });
+
 const starterDays = [
   [
     ["腕立て伏せ", "膝つき腕立て伏せ"],
@@ -1026,26 +1079,10 @@ export const createProgram = createServerFn({ method: "POST" })
     return { id: programId };
   });
 
-export async function confirmCycleForOwner(
-  DB: D1Database,
-  ownerId: string,
-  data: ConfirmCycleInput,
+function menuRows(
+  loadedProgram: LoadedProgram,
+  data: Pick<ConfirmCycleInput, "removedSlotIds" | "selections">,
 ) {
-  const existing = await findCycleByMutationId(
-    DB,
-    ownerId,
-    data.clientMutationId,
-  );
-  if (existing) {
-    return {
-      cycleId: existing.id,
-      previousCycleId: existing.previousCycleId,
-    };
-  }
-
-  const loadedProgram = await readProgram(DB, ownerId, data.programId);
-  if (!loadedProgram) notFound("Program not found");
-
   const slots = loadedProgram.days.flatMap((day) => day.slots);
   if (slots.some((slot) => slot.ruleId && !slot.rule)) {
     badRequest("Intensity rule does not belong to the current owner");
@@ -1065,60 +1102,7 @@ export async function confirmCycleForOwner(
   ) {
     badRequest("Each day needs at least one selected slot");
   }
-
-  const activeWorkout = await activeWorkoutSession(DB, ownerId);
-  if (activeWorkout.id) {
-    throw new Response(
-      "An active workout session must be completed before confirming a cycle",
-      { status: 409 },
-    );
-  }
-
   const now = Date.now();
-  const [latest, active] = await Promise.all([
-    latestCycle(DB, ownerId),
-    activeCycle(DB, ownerId),
-  ]);
-  const previous = active ?? latest;
-  const cycleId = crypto.randomUUID();
-  const statements = active
-    ? [
-        DB.prepare(
-          `UPDATE cycle
-           SET status = 'completed'
-           WHERE id = ? AND ownerId = ? AND status = 'active'
-           ${
-             activeWorkout.tableAvailable
-               ? `AND NOT EXISTS (
-                    SELECT 1 FROM workout_session
-                    WHERE ownerId = ? AND status IN ('in-progress', 'paused')
-                  )`
-               : ""
-           }`,
-        ).bind(
-          ...(activeWorkout.tableAvailable
-            ? [active.id, ownerId, ownerId]
-            : [active.id, ownerId]),
-        ),
-      ]
-    : [];
-  statements.push(
-    DB.prepare(
-      `INSERT INTO cycle
-       (id, ownerId, programId, clientMutationId, previousCycleId, startDate,
-        currentWeek, status, createdAt)
-       VALUES (?, ?, ?, ?, ?, ?, 1, 'active', ?)`,
-    ).bind(
-      cycleId,
-      ownerId,
-      loadedProgram.id,
-      data.clientMutationId,
-      previous?.id ?? null,
-      data.startDate,
-      now,
-    ),
-  );
-
   const selectionRows: Array<[string, string, string, string]> = [];
   const targetRows: Array<
     [string, string, number, number, number | null, string]
@@ -1176,6 +1160,81 @@ export async function confirmCycleForOwner(
       ]);
     }
   }
+  return { now, selectionRows, targetRows };
+}
+
+export async function confirmCycleForOwner(
+  DB: D1Database,
+  ownerId: string,
+  data: ConfirmCycleInput,
+) {
+  const existing = await findCycleByMutationId(
+    DB,
+    ownerId,
+    data.clientMutationId,
+  );
+  if (existing) {
+    return {
+      cycleId: existing.id,
+      previousCycleId: existing.previousCycleId,
+    };
+  }
+
+  const loadedProgram = await readProgram(DB, ownerId, data.programId);
+  if (!loadedProgram) notFound("Program not found");
+  const { now, selectionRows, targetRows } = menuRows(loadedProgram, data);
+
+  const activeWorkout = await activeWorkoutSession(DB, ownerId);
+  if (activeWorkout.id) {
+    throw new Response(
+      "An active workout session must be completed before confirming a cycle",
+      { status: 409 },
+    );
+  }
+
+  const [latest, active] = await Promise.all([
+    latestCycle(DB, ownerId),
+    activeCycle(DB, ownerId),
+  ]);
+  const previous = active ?? latest;
+  const cycleId = crypto.randomUUID();
+  const statements = active
+    ? [
+        DB.prepare(
+          `UPDATE cycle
+           SET status = 'completed'
+           WHERE id = ? AND ownerId = ? AND status = 'active'
+           ${
+             activeWorkout.tableAvailable
+               ? `AND NOT EXISTS (
+                    SELECT 1 FROM workout_session
+                    WHERE ownerId = ? AND status IN ('in-progress', 'paused')
+                  )`
+               : ""
+           }`,
+        ).bind(
+          ...(activeWorkout.tableAvailable
+            ? [active.id, ownerId, ownerId]
+            : [active.id, ownerId]),
+        ),
+      ]
+    : [];
+  statements.push(
+    DB.prepare(
+      `INSERT INTO cycle
+       (id, ownerId, programId, clientMutationId, previousCycleId, startDate,
+        currentWeek, status, createdAt)
+       VALUES (?, ?, ?, ?, ?, ?, 1, 'active', ?)`,
+    ).bind(
+      cycleId,
+      ownerId,
+      loadedProgram.id,
+      data.clientMutationId,
+      previous?.id ?? null,
+      data.startDate,
+      now,
+    ),
+  );
   statements.push(
     DB.prepare(
       `WITH selections(id, slotId, exerciseId, snapshot) AS
@@ -1233,12 +1292,97 @@ export const confirmCycle = createServerFn({ method: "POST" })
     return confirmCycleForOwner(DB, context.ownerId, data);
   });
 
+export async function updateWeekOneMenuForOwner(
+  DB: D1Database,
+  ownerId: string,
+  data: UpdateWeekOneMenuInput,
+) {
+  const cycle = await first<{ programId: string }>(
+    DB,
+    `SELECT programId FROM cycle
+     WHERE id = ? AND ownerId = ? AND status = 'active' AND currentWeek = 1`,
+    data.cycleId,
+    ownerId,
+  );
+  if (!cycle)
+    throw new Response("Week 1 menu is no longer editable", { status: 409 });
+  const program = await readProgram(DB, ownerId, cycle.programId);
+  if (!program) notFound("Program not found");
+  const { now, selectionRows, targetRows } = menuRows(program, data);
+  const editable = `EXISTS (
+    SELECT 1 FROM cycle c WHERE c.id = ? AND c.ownerId = ?
+      AND c.status = 'active' AND c.currentWeek = 1
+      AND NOT EXISTS (
+        SELECT 1 FROM workout_session ws WHERE ws.ownerId = c.ownerId
+          AND ws.status IN ('in-progress', 'paused')
+      )
+  )`;
+  const statements = [
+    DB.prepare(
+      `UPDATE session_exercise AS se
+       SET slotSnapshot = json_set(se.slotSnapshot, '$.rule',
+         json_extract(css.snapshot, '$.rule'))
+       FROM workout_session AS ws
+       JOIN cycle_slot_selection AS css ON css.cycleId = ws.cycleId
+       WHERE se.sessionId = ws.id AND se.slotId = css.slotId
+         AND ws.cycleId = ? AND ws.ownerId = ?
+         AND json_valid(se.slotSnapshot)
+         AND json_type(se.slotSnapshot, '$.rule') IS NULL
+         AND ${editable}`,
+    ).bind(data.cycleId, ownerId, data.cycleId, ownerId),
+    DB.prepare(
+      `DELETE FROM cycle_target
+       WHERE cycleId = ? AND week = 1 AND ${editable}`,
+    ).bind(data.cycleId, data.cycleId, ownerId),
+    DB.prepare(
+      `DELETE FROM cycle_slot_selection
+       WHERE cycleId = ? AND ${editable}`,
+    ).bind(data.cycleId, data.cycleId, ownerId),
+    DB.prepare(
+      `WITH selections(id, slotId, exerciseId, snapshot) AS
+       (VALUES ${selectionRows.map(() => "(?, ?, ?, ?)").join(", ")})
+       INSERT INTO cycle_slot_selection
+       (id, cycleId, slotId, exerciseId, snapshot, createdAt)
+       SELECT id, ?, slotId, exerciseId, snapshot, ? FROM selections
+       WHERE ${editable}`,
+    ).bind(...selectionRows.flat(), data.cycleId, now, data.cycleId, ownerId),
+  ];
+  for (let offset = 0; offset < targetRows.length; offset += 15) {
+    const rows = targetRows.slice(offset, offset + 15);
+    statements.push(
+      DB.prepare(
+        `WITH targets(id, slotId, weightGrams, rep, targetRpe, snapshot) AS
+         (VALUES ${rows.map(() => "(?, ?, ?, ?, ?, ?)").join(", ")})
+         INSERT INTO cycle_target
+         (id, cycleId, slotId, week, weightGrams, rep, targetRpe,
+          approved, snapshot, createdAt)
+         SELECT id, ?, slotId, 1, weightGrams, rep, targetRpe,
+                1, snapshot, ? FROM targets WHERE ${editable}`,
+      ).bind(...rows.flat(), data.cycleId, now, data.cycleId, ownerId),
+    );
+  }
+  const results = await DB.batch(statements);
+  if (results[3]?.meta.changes !== selectionRows.length) {
+    throw new Response("Week 1 menu is no longer editable", { status: 409 });
+  }
+  return { cycleId: data.cycleId };
+}
+
+export const updateWeekOneMenu = createServerFn({ method: "POST" })
+  .middleware([ownerMiddleware])
+  .validator(updateWeekOneMenuInputSchema)
+  .handler(async ({ data, context }) => {
+    const DB = await runtimeDb();
+    return updateWeekOneMenuForOwner(DB, context.ownerId, data);
+  });
+
 export const cycleInputSchemas = {
   confirmCycle: confirmCycleInputSchema,
   createCycleDraft: createCycleDraftInputSchema,
   createProgram: createProgramInputSchema,
   manageExercise: manageExerciseInputSchema,
   manageIntensityRule: manageIntensityRuleInputSchema,
+  updateWeekOneMenu: updateWeekOneMenuInputSchema,
 };
 
 export type {
@@ -1246,4 +1390,5 @@ export type {
   CreateProgramInput,
   ManageExerciseInput,
   ManageIntensityRuleInput,
+  UpdateWeekOneMenuInput,
 };

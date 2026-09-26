@@ -5,7 +5,9 @@ import {
   confirmCycleForOwner,
   ensureOwnedExercises,
   ensureStarterProgramForOwner,
+  getWeekOneMenuForOwner,
   makeCycleDraft,
+  updateWeekOneMenuForOwner,
 } from "./cycle-functions";
 import type { ConfirmCycleInput } from "./cycle-input";
 import { applyMigrations, d1Adapter } from "./d1-test";
@@ -123,6 +125,127 @@ afterEach(() => {
 });
 
 describe("cycle core on a migrated D1 adapter", () => {
+  it("edits the active Week 1 menu without replacing its cycle or recorded snapshots", async () => {
+    const { db, DB } = fixture();
+    applyMigrations(db, ["0005_quick_master_chief"]);
+    const cycle = await confirmCycleForOwner(
+      DB,
+      "owner-a",
+      input("program-a", "slot-a", "exercise-a1"),
+    );
+    const menu = await getWeekOneMenuForOwner(DB, "owner-a");
+    expect(menu?.cycleId).toBe(cycle.cycleId);
+    expect(menu?.draft.program?.days[0]?.slots[0]?.selectedExerciseId).toBe(
+      "exercise-a1",
+    );
+    expect(await getWeekOneMenuForOwner(DB, "owner-b")).toBeNull();
+    await expect(
+      updateWeekOneMenuForOwner(DB, "owner-b", {
+        cycleId: cycle.cycleId,
+        selections: [
+          {
+            slotId: "slot-a",
+            exerciseId: "exercise-a2",
+            target: { weightKg: 25, rep: 6, targetRpe: 8 },
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    db.exec(`
+      INSERT INTO workout_session
+        (id, ownerId, cycleId, dayId, week, status, startedAt, revision)
+      VALUES ('old-session', 'owner-a', '${cycle.cycleId}', 'day-a', 1,
+              'cancelled', 1, 0);
+      INSERT INTO session_exercise
+        (id, sessionId, slotId, exerciseId, orderIndex, status,
+         exerciseSnapshot, slotSnapshot, recommendationSnapshot)
+      VALUES ('old-exercise', 'old-session', 'slot-a', 'exercise-a1', 0,
+              'completed', '{"name":"Press A"}', '{}', '{}');
+    `);
+
+    const edited = await updateWeekOneMenuForOwner(DB, "owner-a", {
+      cycleId: cycle.cycleId,
+      selections: [
+        {
+          slotId: "slot-a",
+          exerciseId: "exercise-a2",
+          target: { weightKg: 25, rep: 6, targetRpe: 8 },
+        },
+      ],
+    });
+    expect(edited.cycleId).toBe(cycle.cycleId);
+    expect(
+      db
+        .prepare(
+          `SELECT css.exerciseId, ct.weightGrams, ct.rep
+           FROM cycle_slot_selection css JOIN cycle_target ct
+             ON ct.cycleId = css.cycleId AND ct.slotId = css.slotId
+           WHERE css.cycleId = ?`,
+        )
+        .get(cycle.cycleId),
+    ).toEqual({ exerciseId: "exercise-a2", weightGrams: 25000, rep: 6 });
+    expect(
+      db
+        .prepare(
+          "SELECT exerciseSnapshot FROM session_exercise WHERE id = 'old-exercise'",
+        )
+        .get(),
+    ).toEqual({ exerciseSnapshot: '{"name":"Press A"}' });
+    expect(
+      db
+        .prepare(
+          "SELECT json_extract(slotSnapshot, '$.rule.name') AS ruleName FROM session_exercise WHERE id = 'old-exercise'",
+        )
+        .get(),
+    ).toEqual({ ruleName: "Technique" });
+    expect(
+      db
+        .prepare("SELECT currentWeek, status FROM cycle WHERE id = ?")
+        .get(cycle.cycleId),
+    ).toEqual({ currentWeek: 1, status: "active" });
+
+    db.exec(`INSERT INTO workout_session
+      (id, ownerId, cycleId, dayId, week, status, startedAt, revision)
+      VALUES ('active-session', 'owner-a', '${cycle.cycleId}', 'day-a', 1,
+              'in-progress', 2, 0)`);
+    await expect(
+      updateWeekOneMenuForOwner(DB, "owner-a", {
+        cycleId: cycle.cycleId,
+        selections: [
+          {
+            slotId: "slot-a",
+            exerciseId: "exercise-a1",
+            target: { weightKg: 20, rep: 5, targetRpe: 8 },
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(
+      db
+        .prepare(
+          "SELECT exerciseId FROM cycle_slot_selection WHERE cycleId = ?",
+        )
+        .get(cycle.cycleId),
+    ).toEqual({ exerciseId: "exercise-a2" });
+    db.exec(
+      "UPDATE workout_session SET status = 'completed' WHERE id = 'active-session'",
+    );
+    db.exec(`UPDATE cycle SET currentWeek = 2 WHERE id = '${cycle.cycleId}'`);
+    expect(await getWeekOneMenuForOwner(DB, "owner-a")).toBeNull();
+    await expect(
+      updateWeekOneMenuForOwner(DB, "owner-a", {
+        cycleId: cycle.cycleId,
+        selections: [
+          {
+            slotId: "slot-a",
+            exerciseId: "exercise-a1",
+            target: { weightKg: 20, rep: 5, targetRpe: 8 },
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+  });
+
   it("starts a blank owner with editable DAY defaults and can omit one DAY 2 exercise", async () => {
     const value = fixture();
     currentDb = value.db;

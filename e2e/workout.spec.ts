@@ -456,6 +456,23 @@ test("starts with DAY defaults and edits DAY 2 on a blank account", async ({
   await expect(
     page.getByRole("heading", { name: "今日のトレーニング" }),
   ).toBeVisible();
+  await page.getByRole("button", { name: "W1のメニューを編集" }).click();
+  await expect(
+    page.getByRole("heading", { name: "DAY 1 のメニュー" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "腕立て伏せ", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "種目を変更" })
+    .getByRole("button", { name: "膝つき腕立て伏せ" })
+    .click();
+  await page.getByRole("button", { name: "変更を保存" }).click();
+  await expect(
+    page.getByRole("heading", { name: "今日のトレーニング" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "W1のメニューを編集" }).click();
+  await expect(
+    page.getByRole("button", { name: "膝つき腕立て伏せ", exact: true }),
+  ).toBeVisible();
 });
 
 test("removes and restores a DAY menu exercise on SP", async ({

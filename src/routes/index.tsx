@@ -20,7 +20,9 @@ import {
   createCycleDraft,
   createProgram,
   ensureStarterProgram,
+  getWeekOneMenu,
   manageExercise,
+  updateWeekOneMenu,
 } from "#/server/cycle-functions";
 import { getOfflineBootstrap } from "#/server/offline-functions";
 import { getWorkoutDashboard } from "#/server/workout-functions";
@@ -94,6 +96,7 @@ export const Route = createFileRoute("/")({
 });
 
 type Draft = Awaited<ReturnType<typeof createCycleDraft>>;
+type WeekOneMenu = NonNullable<Awaited<ReturnType<typeof getWeekOneMenu>>>;
 type Exercise = Draft["exercises"][number];
 type Program = NonNullable<Draft["program"]>;
 
@@ -167,6 +170,9 @@ function Today() {
   const { draft, dashboard } = Route.useLoaderData();
   const { user } = Route.useRouteContext();
   const router = useRouter();
+  const [weekOneMenu, setWeekOneMenu] = useState<WeekOneMenu | null>(null);
+  const [editLoading, setEditLoading] = useState(false);
+  const [editError, setEditError] = useState("");
   useEffect(() => {
     void router.invalidate();
   }, [router]);
@@ -179,7 +185,64 @@ function Today() {
     />
   );
 
-  if (dashboard.activeSession || dashboard.cycle) return workout;
+  async function loadWeekOneMenu() {
+    const menu = unwrapServerResponse(await getWeekOneMenu());
+    if (!menu) throw new Error("Week 1 menu is unavailable");
+    setWeekOneMenu(menu);
+  }
+
+  if (dashboard.activeSession || dashboard.cycle) {
+    if (
+      weekOneMenu &&
+      dashboard.cycle?.id === weekOneMenu.cycleId &&
+      dashboard.cycle.currentWeek === 1 &&
+      !dashboard.activeSession
+    ) {
+      return (
+        <CycleSetup
+          key={`${weekOneMenu.cycleId}:edit`}
+          draft={weekOneMenu.draft}
+          editCycleId={weekOneMenu.cycleId}
+          initialRemovedSlotIds={weekOneMenu.removedSlotIds}
+          onProgramChange={() => undefined}
+          onRefresh={loadWeekOneMenu}
+          onCancel={() => setWeekOneMenu(null)}
+          onComplete={async () => {
+            await router.invalidate();
+            setWeekOneMenu(null);
+          }}
+        />
+      );
+    }
+    return (
+      <>
+        {dashboard.cycle?.currentWeek === 1 && !dashboard.activeSession ? (
+          <div className="mx-auto mb-4 w-full max-w-3xl">
+            <button
+              className="min-h-11 text-sm text-[#78e8fa] disabled:opacity-50"
+              type="button"
+              disabled={editLoading}
+              onClick={() => {
+                setEditError("");
+                setEditLoading(true);
+                void loadWeekOneMenu()
+                  .catch(() =>
+                    setEditError(
+                      "メニューを読み込めませんでした。通信を確認してください。",
+                    ),
+                  )
+                  .finally(() => setEditLoading(false));
+              }}
+            >
+              {editLoading ? "読み込み中…" : "W1のメニューを編集"}
+            </button>
+            {editError ? <p role="alert">{editError}</p> : null}
+          </div>
+        ) : null}
+        {workout}
+      </>
+    );
+  }
   if (!draft) return workout;
 
   if (!draft.program) {
@@ -545,14 +608,25 @@ function CycleSetup({
   draft,
   programId,
   onProgramChange,
+  editCycleId,
+  initialRemovedSlotIds = [],
+  onRefresh,
+  onCancel,
+  onComplete,
 }: {
   draft: Draft & { program: Program };
   programId?: string;
   onProgramChange: (programId: string) => void;
+  editCycleId?: string;
+  initialRemovedSlotIds?: string[];
+  onRefresh?: () => void | Promise<void>;
+  onCancel?: () => void;
+  onComplete?: () => void | Promise<void>;
 }) {
   const program = draft.program;
   const initialStarterSetup =
-    program.id.startsWith("starter:") && !draft.previousCycleId;
+    !!editCycleId ||
+    (program.id.startsWith("starter:") && !draft.previousCycleId);
   const router = useRouter();
   const slots = program.days.flatMap((day) => day.slots);
   const [selections, setSelections] = useState<Record<string, string>>(() =>
@@ -586,7 +660,9 @@ function CycleSetup({
   const [showProgramForm, setShowProgramForm] = useState(false);
   const [mobileDayId, setMobileDayId] = useState(program.days[0]?.id ?? "");
   const [mobileSlotId, setMobileSlotId] = useState<string | null>(null);
-  const [removedSlotIds, setRemovedSlotIds] = useState<string[]>([]);
+  const [removedSlotIds, setRemovedSlotIds] = useState<string[]>(
+    () => initialRemovedSlotIds,
+  );
   const selectionsBySlot: Record<string, string> = Object.fromEntries(
     slots.map((slot) => [
       slot.id,
@@ -654,34 +730,45 @@ function CycleSetup({
     }
     setSubmitting(true);
     try {
+      const payload = {
+        removedSlotIds,
+        selections: slots
+          .filter((slot) => !removedSlotIds.includes(slot.id))
+          .map((slot) => {
+            const target = targetsBySlot[slot.id];
+            return {
+              slotId: slot.id,
+              exerciseId: selectionsBySlot[slot.id],
+              target: {
+                weightKg: Number(target.weightKg),
+                rep: Number(target.rep),
+                targetRpe: target.targetRpe
+                  ? (Number(target.targetRpe) as 6 | 7 | 8 | 9 | 9.5 | 10)
+                  : null,
+              },
+            };
+          }),
+      };
       const result = unwrapServerResponse(
-        await confirmCycle({
-          data: {
-            clientMutationId,
-            programId: program.id,
-            startDate,
-            removedSlotIds,
-            selections: slots
-              .filter((slot) => !removedSlotIds.includes(slot.id))
-              .map((slot) => {
-                const target = targetsBySlot[slot.id];
-                return {
-                  slotId: slot.id,
-                  exerciseId: selectionsBySlot[slot.id],
-                  target: {
-                    weightKg: Number(target.weightKg),
-                    rep: Number(target.rep),
-                    targetRpe: target.targetRpe
-                      ? (Number(target.targetRpe) as 6 | 7 | 8 | 9 | 9.5 | 10)
-                      : null,
-                  },
-                };
-              }),
-          },
-        }),
+        editCycleId
+          ? await updateWeekOneMenu({
+              data: { cycleId: editCycleId, ...payload },
+            })
+          : await confirmCycle({
+              data: {
+                clientMutationId,
+                programId: program.id,
+                startDate,
+                ...payload,
+              },
+            }),
       );
-      setConfirmed(`サイクルを確定しました（${result.cycleId}）。`);
-      await router.invalidate();
+      if (editCycleId) {
+        await onComplete?.();
+      } else {
+        setConfirmed(`サイクルを確定しました（${result.cycleId}）。`);
+        await router.invalidate();
+      }
     } catch (error) {
       const status =
         error instanceof Response
@@ -694,8 +781,12 @@ function CycleSetup({
             : undefined;
       setError(
         status === 409
-          ? "別の操作でサイクルが確定しました。画面を再読み込みして最新状態を確認してください。"
-          : "サイクルを確定できませんでした。重量、REP、刻みを確認してください。",
+          ? editCycleId
+            ? "メニューを変更できる状態ではありません。画面を再読み込みしてください。"
+            : "別の操作でサイクルが確定しました。画面を再読み込みして最新状態を確認してください。"
+          : editCycleId
+            ? "メニューを保存できませんでした。重量、REP、刻みを確認してください。"
+            : "サイクルを確定できませんでした。重量、REP、刻みを確認してください。",
       );
     } finally {
       setSubmitting(false);
@@ -707,15 +798,26 @@ function CycleSetup({
       <div
         className={`sp-cycle-menu ${initialStarterSetup ? "" : "md:hidden"}`}
       >
+        {editCycleId ? (
+          <button
+            className="mb-4 min-h-11 text-sm text-[var(--muted)]"
+            type="button"
+            onClick={onCancel}
+          >
+            ← 今日に戻る
+          </button>
+        ) : null}
         <h1 className="text-2xl font-semibold">
           {mobileDay?.name ?? "DAY"} のメニュー
         </h1>
         <p className="mt-2 text-sm text-[var(--muted)]">
-          {draft.previousCycleId
-            ? "新しいサイクルの種目を確認してください。"
-            : "種目を確認してサイクルを始めましょう。"}
+          {editCycleId
+            ? "W1中はメニューを変更できます。記録済みの内容は変わりません。"
+            : draft.previousCycleId
+              ? "新しいサイクルの種目を確認してください。"
+              : "種目を確認してサイクルを始めましょう。"}
         </p>
-        {draft.programs.length > 1 ? (
+        {!editCycleId && draft.programs.length > 1 ? (
           <label className="mt-5 grid gap-2 text-sm">
             プログラム
             <select
@@ -809,15 +911,17 @@ function CycleSetup({
         >
           ＋ 種目を追加
         </button>
-        <label className="mt-5 grid gap-2 text-sm">
-          開始日
-          <input
-            className={inputClass}
-            type="date"
-            value={startDate}
-            onChange={(event) => setStartDate(event.target.value)}
-          />
-        </label>
+        {!editCycleId ? (
+          <label className="mt-5 grid gap-2 text-sm">
+            開始日
+            <input
+              className={inputClass}
+              type="date"
+              value={startDate}
+              onChange={(event) => setStartDate(event.target.value)}
+            />
+          </label>
+        ) : null}
         {error ? (
           <p className="mt-4 text-sm text-[var(--danger)]" role="alert">
             {error}
@@ -829,7 +933,11 @@ function CycleSetup({
           disabled={submitting || !!confirmed}
           onClick={submit}
         >
-          {submitting ? "確定中…" : "メニューを確定する"}
+          {submitting
+            ? "保存中…"
+            : editCycleId
+              ? "変更を保存"
+              : "メニューを確定する"}
         </button>
         {mobileSlot || showExerciseForm ? (
           <div className="fixed inset-0 z-30 flex items-end bg-black/70">
@@ -863,7 +971,7 @@ function CycleSetup({
                   dayId={mobileDayId}
                   onSaved={() => {
                     setShowExerciseForm(false);
-                    void router.invalidate();
+                    void (onRefresh ? onRefresh() : router.invalidate());
                   }}
                 />
               ) : mobileSlot ? (

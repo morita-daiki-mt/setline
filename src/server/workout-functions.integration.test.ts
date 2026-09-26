@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { getAnalyticsForOwner } from "./analytics-functions";
 import { getAnalyticsInputSchema } from "./analytics-input";
+import { updateWeekOneMenuForOwner } from "./cycle-functions";
 import { applyMigrations, d1Adapter } from "./d1-test";
 import {
   getHistoryDetailForOwner,
@@ -269,6 +270,70 @@ afterEach(() => {
 });
 
 describe("online workout session core", () => {
+  it("starts with the revised Week 1 exercise and target", async () => {
+    const value = fixture();
+    currentDb = value.db;
+    const { db, DB } = value;
+    db.exec(`INSERT INTO slot_option (id, slotId, exerciseId, orderIndex)
+      VALUES ('option-press-squat', 'slot-press', 'exercise-squat', 1)`);
+    await updateWeekOneMenuForOwner(DB, "owner-a", {
+      cycleId: "cycle-a",
+      selections: [
+        {
+          slotId: "slot-press",
+          exerciseId: "exercise-squat",
+          target: { weightKg: 25, rep: 6, targetRpe: 8 },
+        },
+        {
+          slotId: "slot-row",
+          exerciseId: "exercise-row",
+          target: { weightKg: 12, rep: 5, targetRpe: 8 },
+        },
+        {
+          slotId: "slot-squat",
+          exerciseId: "exercise-squat",
+          target: { weightKg: 40, rep: 5, targetRpe: 8 },
+        },
+      ],
+    });
+    const started = await startWorkoutForOwner(DB, "owner-a", {
+      dayId: "day-1",
+      readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
+    });
+    expect(
+      db
+        .prepare(`SELECT se.exerciseId, sl.recommendedWeightGrams, sl.recommendedRep
+        FROM session_exercise se JOIN set_log sl ON sl.sessionExerciseId = se.id
+        WHERE se.sessionId = ? AND se.slotId = 'slot-press' AND sl.kind = 'work'
+        ORDER BY sl.orderIndex LIMIT 1`)
+        .get(started.sessionId),
+    ).toEqual({
+      exerciseId: "exercise-squat",
+      recommendedWeightGrams: 25000,
+      recommendedRep: 6,
+    });
+  });
+
+  it("does not start from a menu replaced before the start batch", async () => {
+    const value = fixture();
+    currentDb = value.db;
+    const { db, DB } = value;
+    const raceDB = withBatchRace(DB, () => {
+      db.prepare(
+        "UPDATE cycle_slot_selection SET id = 'selection-press-edited' WHERE id = 'selection-press'",
+      ).run();
+    });
+    await expect(
+      startWorkoutForOwner(raceDB, "owner-a", {
+        dayId: "day-1",
+        readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(
+      db.prepare("SELECT COUNT(*) AS count FROM workout_session").get(),
+    ).toEqual({ count: 0 });
+  });
+
   it("rolls back when the active cycle changes before the start batch", async () => {
     const value = fixture();
     currentDb = value.db;
