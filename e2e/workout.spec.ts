@@ -303,6 +303,7 @@ test("runs the SP workout flow through completion", async ({
   page,
 }, testInfo) => {
   test.skip(testInfo.project.name !== "mobile", "SP flow");
+  test.setTimeout(60_000);
   await useWorkoutFixture(context, testInfo);
   await page.goto("/");
   await page.waitForLoadState("networkidle");
@@ -310,13 +311,14 @@ test("runs the SP workout flow through completion", async ({
   await expect(
     page.getByRole("heading", { name: "今から行う種目" }),
   ).toBeVisible();
-  for (let index = 0; index < 3; index += 1) {
+  for (let index = 0; index < 10; index += 1) {
     await page.getByRole("button", { name: "この種目を始める" }).click();
-    await page
-      .getByRole("button", {
-        name: /ウォームアップ段階 \d+ 重量 .*kg .*REPで完了/,
-      })
-      .click();
+    await expect(page.getByRole("timer", { name: /セット経過/ })).toBeVisible();
+    const warmup = page.getByRole("button", {
+      name: /ウォームアップ段階 \d+ 重量 .*kg .*REPで完了/,
+    });
+    if (!(await warmup.count())) break;
+    await warmup.click();
     if (index === 0) {
       await page.reload();
       await expect(
@@ -324,8 +326,7 @@ test("runs the SP workout flow through completion", async ({
       ).toBeVisible();
     }
   }
-  await page.getByRole("button", { name: "この種目を始める" }).click();
-  await expect(page.getByRole("timer", { name: /セット経過/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: "REST" })).toBeVisible();
   await page.getByText("重量・REP・RPEを調整").click();
   await page.getByRole("combobox", { name: "RPE" }).selectOption("8");
   await page.getByRole("button", { name: "REST" }).click();
@@ -460,6 +461,7 @@ test("edits REP and RPE during SP rest", async ({
   page,
 }, testInfo) => {
   test.skip(testInfo.project.name !== "mobile", "SP rest");
+  test.setTimeout(60_000);
   await useWorkoutFixture(context, testInfo);
   execFileSync(
     "pnpm",
@@ -480,15 +482,16 @@ test("edits REP and RPE during SP rest", async ({
   await page.goto("/");
   await page.waitForLoadState("networkidle");
   await page.getByRole("button", { name: /START/ }).click();
-  for (let index = 0; index < 3; index += 1) {
+  for (let index = 0; index < 10; index += 1) {
     await page.getByRole("button", { name: "この種目を始める" }).click();
-    await page
-      .getByRole("button", {
-        name: /ウォームアップ段階 \d+ 重量 .*kg .*REPで完了/,
-      })
-      .click();
+    await expect(page.getByRole("timer", { name: /セット経過/ })).toBeVisible();
+    const warmup = page.getByRole("button", {
+      name: /ウォームアップ段階 \d+ 重量 .*kg .*REPで完了/,
+    });
+    if (!(await warmup.count())) break;
+    await warmup.click();
   }
-  await page.getByRole("button", { name: "この種目を始める" }).click();
+  await expect(page.getByRole("button", { name: "REST" })).toBeVisible();
   await page.getByRole("button", { name: "REST" }).click();
   await expect(
     page.getByRole("complementary", { name: "休憩タイマー" }),

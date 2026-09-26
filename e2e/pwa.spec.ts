@@ -182,6 +182,7 @@ test("reopens a v1 database with a legacy outbox payload", async ({
     page.getByRole("heading", { name: "セッション", exact: true }),
   ).toBeVisible();
 
+  await page.evaluate(() => navigator.serviceWorker.ready);
   await context.setOffline(true);
   await page.evaluate(
     () =>
