@@ -1,5 +1,7 @@
 import { Button } from "@heroui/react";
 import {
+  IconChevronDown,
+  IconChevronUp,
   IconClock,
   IconPlayerPause,
   IconPlayerPlay,
@@ -25,6 +27,7 @@ const skipLabels = {
   equipment: "器具都合",
   other: "その他",
 } as const;
+const repOptions = Array.from({ length: 101 }, (_, value) => value);
 
 let restAudioContext: AudioContext | null = null;
 
@@ -98,18 +101,54 @@ function WorkoutStart({
   const [bodyWeight, setBodyWeight] = useState("");
   const [sleep, setSleep] = useState("");
   const [fatigue, setFatigue] = useState("");
+  const [mobileBodyWeight, setMobileBodyWeight] = useState("");
+  const [sleepHours, setSleepHours] = useState("");
+  const [mobileFatigue, setMobileFatigue] = useState("5");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [showCompletion, setShowCompletion] = useState(false);
+  useEffect(() => {
+    setShowCompletion(
+      recentSession?.id ===
+        window.sessionStorage.getItem("setline-just-completed"),
+    );
+  }, [recentSession?.id]);
+  useEffect(() => {
+    try {
+      const previous = window.localStorage.getItem(
+        `setline-readiness-${ownerId}`,
+      );
+      if (!previous) return;
+      const values = JSON.parse(previous) as {
+        bodyWeight?: string;
+        sleepHours?: string;
+      };
+      if (values.bodyWeight) setMobileBodyWeight(values.bodyWeight);
+      if (values.sleepHours) setSleepHours(values.sleepHours);
+    } catch {
+      // Ignore an invalid local preference and use the visible defaults.
+    }
+  }, [ownerId]);
 
   async function start() {
     if (!dayId || saving) return;
     setSaving(true);
     setError("");
     try {
+      const mobile = window.matchMedia("(max-width: 767px)").matches;
       const readiness = {
-        bodyWeightKg: bodyWeight ? Number(bodyWeight) : null,
-        sleep: sleep ? Number(sleep) : null,
-        fatigue: fatigue ? Number(fatigue) : null,
+        bodyWeightKg: mobile
+          ? Number(mobileBodyWeight || "68.5")
+          : bodyWeight
+            ? Number(bodyWeight)
+            : null,
+        sleep: mobile ? null : sleep ? Number(sleep) : null,
+        sleepHours: mobile ? Number(sleepHours || "7.0") : null,
+        fatigue: mobile
+          ? Number(mobileFatigue)
+          : fatigue
+            ? Number(fatigue)
+            : null,
       };
       const identity = await getDeviceIdentity(ownerId);
       if (!identity) throw new Error("Offline storage is unavailable");
@@ -134,6 +173,14 @@ function WorkoutStart({
         throw new Error("Start template is unavailable");
       }
       await startOfflineWorkout(dashboard, template, readiness);
+      try {
+        window.localStorage.setItem(
+          `setline-readiness-${ownerId}`,
+          JSON.stringify({ bodyWeight: mobileBodyWeight, sleepHours }),
+        );
+      } catch {
+        // The workout is already saved; remembering defaults is optional.
+      }
       onChanged();
     } catch {
       setError(
@@ -146,16 +193,32 @@ function WorkoutStart({
 
   return (
     <section className="mx-auto flex w-full max-w-3xl flex-col gap-6">
-      <header>
-        <p className="text-sm text-[var(--muted)]">{cycle.programName}</p>
-        <h1 className="mt-1 text-3xl font-semibold tracking-tight">
-          Week {cycle.currentWeek} のトレーニング
-        </h1>
-      </header>
-      <section className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5">
-        <p className="text-sm text-[var(--muted)]">次のDay</p>
-        <label className="mt-2 grid gap-2 text-sm">
-          開始するDay
+      {showCompletion && recentSession ? (
+        <div className="md:hidden">
+          <RecentSession session={recentSession} onChanged={onChanged} />
+          <button
+            className="sp-primary-button"
+            type="button"
+            onClick={() => {
+              window.sessionStorage.removeItem("setline-just-completed");
+              setShowCompletion(false);
+            }}
+          >
+            また今度にする
+          </button>
+        </div>
+      ) : null}
+      <div
+        className={`sp-workout-screen md:hidden ${showCompletion ? "hidden" : ""}`}
+      >
+        <header className="text-center">
+          <h1 className="text-2xl font-semibold">今日のトレーニング</h1>
+          <p className="mt-2 text-sm text-[var(--muted)]">
+            継続が、変化をつくる。
+          </p>
+        </header>
+        <label className="mx-auto mt-3 grid w-40 gap-1 text-center">
+          DAY / W{cycle.currentWeek}
           <select
             className={inputClass}
             value={dayId}
@@ -164,67 +227,166 @@ function WorkoutStart({
             {availableDays.map((day) => (
               <option key={day.id} value={day.id}>
                 {day.name}
-                {day.id === cycle.suggestedDayId ? "（おすすめ）" : ""}
               </option>
             ))}
           </select>
         </label>
-        <details className="mt-4">
-          <summary className="min-h-11 cursor-pointer py-2 text-sm">
-            コンディション（任意）
-          </summary>
-          <div className="mt-2 grid gap-3 sm:grid-cols-3">
-            <label className="grid gap-2 text-sm">
-              体重（kg）
-              <input
-                className={inputClass}
-                type="number"
-                min="0"
-                step="0.1"
-                value={bodyWeight}
-                onChange={(event) => setBodyWeight(event.target.value)}
-              />
-            </label>
-            <label className="grid gap-2 text-sm">
-              睡眠（1〜5）
-              <input
-                className={inputClass}
-                type="number"
-                min="1"
-                max="5"
-                value={sleep}
-                onChange={(event) => setSleep(event.target.value)}
-              />
-            </label>
-            <label className="grid gap-2 text-sm">
-              疲労（1〜5）
-              <input
-                className={inputClass}
-                type="number"
-                min="1"
-                max="5"
-                value={fatigue}
-                onChange={(event) => setFatigue(event.target.value)}
-              />
-            </label>
-          </div>
-        </details>
+        <button
+          className="sp-timer-ring sp-timer-start"
+          type="button"
+          disabled={!dayId || saving}
+          onClick={start}
+        >
+          START
+          <small>トレーニングを始める</small>
+        </button>
+        <div className="grid grid-cols-3 gap-2 border-t border-[var(--border)] pt-5">
+          <label className="grid gap-1 text-center text-xs">
+            体重 (kg)
+            <select
+              className={inputClass}
+              value={mobileBodyWeight || "68.5"}
+              onChange={(event) => setMobileBodyWeight(event.target.value)}
+            >
+              {Array.from({ length: 341 }, (_, index) => 30 + index * 0.5).map(
+                (value) => (
+                  <option key={value} value={value}>
+                    {value.toFixed(1)}
+                  </option>
+                ),
+              )}
+            </select>
+          </label>
+          <label className="grid gap-1 text-center text-xs">
+            睡眠 (h)
+            <select
+              className={inputClass}
+              value={sleepHours || "7.0"}
+              onChange={(event) => setSleepHours(event.target.value)}
+            >
+              {Array.from({ length: 49 }, (_, index) => index * 0.5).map(
+                (value) => (
+                  <option key={value} value={value}>
+                    {value.toFixed(1)}
+                  </option>
+                ),
+              )}
+            </select>
+          </label>
+          <label className="grid gap-1 text-center text-xs">
+            倦怠度
+            <select
+              className={inputClass}
+              value={mobileFatigue}
+              onChange={(event) => setMobileFatigue(event.target.value)}
+            >
+              {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((value) => (
+                <option key={value} value={value}>
+                  {value}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
         {error ? (
-          <p className="mt-3 text-sm text-[var(--danger)]" role="alert">
+          <p className="text-sm text-[var(--danger)]" role="alert">
             {error}
           </p>
         ) : null}
-        <Button
-          className="mt-5 min-h-12 w-full justify-center font-semibold"
-          isDisabled={!dayId || saving}
-          onPress={start}
-        >
-          {saving ? "開始中…" : "トレーニングを開始"}
-        </Button>
-      </section>
-      {recentSession ? (
-        <RecentSession session={recentSession} onChanged={onChanged} />
+      </div>
+      {!showCompletion && recentSession ? (
+        <details className="md:hidden">
+          <summary className="min-h-11 text-sm text-[var(--muted)]">
+            直近の記録を管理
+          </summary>
+          <RecentSession
+            session={recentSession}
+            onChanged={onChanged}
+            showMobileSummary={false}
+          />
+        </details>
       ) : null}
+      <div className="hidden md:contents">
+        <header>
+          <p className="text-sm text-[var(--muted)]">{cycle.programName}</p>
+          <h1 className="mt-1 text-3xl font-semibold tracking-tight">
+            Week {cycle.currentWeek} のトレーニング
+          </h1>
+        </header>
+        <section className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5">
+          <p className="text-sm text-[var(--muted)]">次のDay</p>
+          <label className="mt-2 grid gap-2 text-sm">
+            開始するDay
+            <select
+              className={inputClass}
+              value={dayId}
+              onChange={(event) => setDayId(event.target.value)}
+            >
+              {availableDays.map((day) => (
+                <option key={day.id} value={day.id}>
+                  {day.name}
+                  {day.id === cycle.suggestedDayId ? "（おすすめ）" : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+          <details className="mt-4">
+            <summary className="min-h-11 cursor-pointer py-2 text-sm">
+              コンディション（任意）
+            </summary>
+            <div className="mt-2 grid gap-3 sm:grid-cols-3">
+              <label className="grid gap-2 text-sm">
+                体重（kg）
+                <input
+                  className={inputClass}
+                  type="number"
+                  min="0"
+                  step="0.1"
+                  value={bodyWeight}
+                  onChange={(event) => setBodyWeight(event.target.value)}
+                />
+              </label>
+              <label className="grid gap-2 text-sm">
+                睡眠（1〜5）
+                <input
+                  className={inputClass}
+                  type="number"
+                  min="1"
+                  max="5"
+                  value={sleep}
+                  onChange={(event) => setSleep(event.target.value)}
+                />
+              </label>
+              <label className="grid gap-2 text-sm">
+                疲労（1〜5）
+                <input
+                  className={inputClass}
+                  type="number"
+                  min="1"
+                  max="5"
+                  value={fatigue}
+                  onChange={(event) => setFatigue(event.target.value)}
+                />
+              </label>
+            </div>
+          </details>
+          {error ? (
+            <p className="mt-3 text-sm text-[var(--danger)]" role="alert">
+              {error}
+            </p>
+          ) : null}
+          <Button
+            className="mt-5 min-h-12 w-full justify-center font-semibold"
+            isDisabled={!dayId || saving}
+            onPress={start}
+          >
+            {saving ? "開始中…" : "トレーニングを開始"}
+          </Button>
+        </section>
+        {recentSession ? (
+          <RecentSession session={recentSession} onChanged={onChanged} />
+        ) : null}
+      </div>
     </section>
   );
 }
@@ -232,9 +394,11 @@ function WorkoutStart({
 function RecentSession({
   session,
   onChanged,
+  showMobileSummary = true,
 }: {
   session: NonNullable<Dashboard["recentSession"]>;
   onChanged: () => void;
+  showMobileSummary?: boolean;
 }) {
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
@@ -263,37 +427,53 @@ function RecentSession({
     }
   }
   return (
-    <aside className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5">
-      <p className="text-sm text-[var(--muted)]">直近のセッション</p>
-      <p className="mt-1 font-medium">
-        Week {session.week} / {session.dayName} / {session.status}
-      </p>
-      {session.status !== "cancelled" ? (
-        <label className="mt-3 grid gap-2 text-sm">
-          取消理由
-          <input
-            className={inputClass}
-            value={reason}
-            onChange={(event) => setReason(event.target.value)}
-          />
-        </label>
+    <>
+      {showMobileSummary ? (
+        <section className="sp-workout-screen items-center text-center md:hidden">
+          <h1 className="mt-12 text-3xl font-semibold">お疲れ様でした</h1>
+          <span className="mt-8 grid size-20 place-items-center rounded-full border-4 border-[#78e8fa] text-4xl text-[#78e8fa]">
+            ✓
+          </span>
+          <p className="mt-8 text-xl">
+            Week {session.week} / {session.dayName}
+          </p>
+          <p className="mt-3 text-sm text-[var(--muted)]">
+            今日のトレーニングを記録しました。
+          </p>
+        </section>
       ) : null}
-      {error ? (
-        <p className="mt-2 text-sm text-[var(--danger)]" role="alert">
-          {error}
+      <aside className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5">
+        <p className="text-sm text-[var(--muted)]">直近のセッション</p>
+        <p className="mt-1 font-medium">
+          Week {session.week} / {session.dayName} / {session.status}
         </p>
-      ) : null}
-      <Button
-        className="mt-3"
-        variant="secondary"
-        isDisabled={session.status !== "cancelled" && !reason.trim()}
-        onPress={change}
-      >
-        {session.status === "cancelled"
-          ? "セッションを復元"
-          : "セッションを取消"}
-      </Button>
-    </aside>
+        {session.status !== "cancelled" ? (
+          <label className="mt-3 grid gap-2 text-sm">
+            取消理由
+            <input
+              className={inputClass}
+              value={reason}
+              onChange={(event) => setReason(event.target.value)}
+            />
+          </label>
+        ) : null}
+        {error ? (
+          <p className="mt-2 text-sm text-[var(--danger)]" role="alert">
+            {error}
+          </p>
+        ) : null}
+        <Button
+          className="mt-3"
+          variant="secondary"
+          isDisabled={session.status !== "cancelled" && !reason.trim()}
+          onPress={change}
+        >
+          {session.status === "cancelled"
+            ? "セッションを復元"
+            : "セッションを取消"}
+        </Button>
+      </aside>
+    </>
   );
 }
 
@@ -319,99 +499,383 @@ function WorkoutSession({
       onKeyDownCapture={armRestAudio}
       onPointerDownCapture={armRestAudio}
     >
-      <header className="flex flex-wrap items-end justify-between gap-3">
-        <div>
+      <div className="md:hidden">
+        <MobileWorkoutSession workout={workout} onChanged={onChanged} />
+      </div>
+      <div className="hidden md:contents">
+        <header className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <p className="text-sm text-[var(--muted)]">
+              Week {workout.week} / {workout.dayName}
+            </p>
+            <h1 className="mt-1 text-3xl font-semibold tracking-tight">
+              セッション
+            </h1>
+          </div>
           <p className="text-sm text-[var(--muted)]">
-            Week {workout.week} / {workout.dayName}
+            {elapsedMinutes}分 / {workout.status}
           </p>
-          <h1 className="mt-1 text-3xl font-semibold tracking-tight">
-            セッション
-          </h1>
+        </header>
+        {workout.status === "paused" ? (
+          <output className="block rounded-xl border border-[var(--warning)] p-4 text-sm">
+            一時中断中です。再開するとセットを記録できます。
+          </output>
+        ) : null}
+        {workout.restEndsAt ? (
+          <RestTimer workout={workout} onChanged={onChanged} />
+        ) : null}
+        <div className="grid gap-4">
+          {workout.exercises.map((exercise) => (
+            <article
+              key={exercise.id}
+              className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <p className="text-sm text-[var(--muted)]">
+                    {exercise.slot.name}
+                  </p>
+                  <h2 className="mt-1 text-xl font-medium">
+                    {exercise.exercise.name}
+                  </h2>
+                </div>
+                <span className="rounded-full bg-[var(--surface-2)] px-3 py-1 text-xs">
+                  {exercise.status}
+                </span>
+              </div>
+              <p className="mt-3 text-sm text-[var(--muted)]">
+                推薦 {exercise.recommendation.weightGrams / 1000}kg ×{" "}
+                {exercise.recommendation.rep}REP
+                {exercise.recommendation.targetRpe
+                  ? ` / 目標RPE ${exercise.recommendation.targetRpe}`
+                  : ""}
+              </p>
+              {exercise.recommendation.reasonCode ? (
+                <div className="mt-2 text-sm text-[var(--muted)]">
+                  <p>
+                    理由：
+                    {recommendationReasonText(
+                      exercise.recommendation.reasonCode,
+                      exercise.recommendation.params,
+                    )}
+                  </p>
+                  {exercise.recommendation.previous ? (
+                    <p>
+                      前回実績：
+                      {exercise.recommendation.previous.weightGrams / 1000}kg /{" "}
+                      {exercise.recommendation.previous.leftRep !== null &&
+                      exercise.recommendation.previous.rightRep !== null
+                        ? `左${exercise.recommendation.previous.leftRep}・右${exercise.recommendation.previous.rightRep}REP`
+                        : `${exercise.recommendation.previous.rep}REP`}
+                      {exercise.recommendation.previous.rpe !== null
+                        ? ` / RPE ${exercise.recommendation.previous.rpe}`
+                        : ""}
+                    </p>
+                  ) : null}
+                  {exercise.recommendation.usedSetIds ? (
+                    <p>
+                      参照セット {exercise.recommendation.usedSetIds.length}件
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+              <div className="mt-4 grid gap-3">
+                {exercise.sets.map((set) => (
+                  <SetEditor
+                    key={set.id}
+                    workout={workout}
+                    exercise={exercise}
+                    set={set}
+                    disabled={workout.status !== "in-progress"}
+                    onChanged={onChanged}
+                  />
+                ))}
+              </div>
+            </article>
+          ))}
         </div>
-        <p className="text-sm text-[var(--muted)]">
-          {elapsedMinutes}分 / {workout.status}
+        <WorkoutActions workout={workout} onChanged={onChanged} />
+      </div>
+    </section>
+  );
+}
+
+function MobileWorkoutSession({
+  workout,
+  onChanged,
+}: {
+  workout: Workout;
+  onChanged: () => void;
+}) {
+  const [exerciseId, setExerciseId] = useState<string | null>(null);
+  const [startedAt, setStartedAt] = useState<number | null>(null);
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const savedExercise = window.sessionStorage.getItem(
+      `setline-exercise-${workout.id}`,
+    );
+    const savedStart = window.sessionStorage.getItem(
+      `setline-set-start-${workout.id}`,
+    );
+    if (savedExercise) setExerciseId(savedExercise);
+    if (savedStart) setStartedAt(Number(savedStart));
+  }, [workout.id]);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const available = workout.exercises.filter((exercise) =>
+    exercise.sets.some((set) => set.status === "pending"),
+  );
+  const selected = workout.exercises.find(
+    (exercise) => exercise.id === exerciseId,
+  );
+  const pending = selected?.sets.find((set) => set.status === "pending");
+  const completed = selected?.sets
+    .filter((set) => set.status === "completed")
+    .at(-1);
+  const selectedHasRest = Boolean(
+    completed &&
+      pending &&
+      workout.restEndsAt !== null &&
+      workout.restEndsAt === completed.restEndsAt,
+  );
+  const allDone = available.length === 0;
+  const [candidateId, setCandidateId] = useState<string | null>(null);
+  const [finishing, setFinishing] = useState(false);
+  const [finishError, setFinishError] = useState("");
+  const candidate =
+    available.find((exercise) => exercise.id === candidateId) ?? available[0];
+  const elapsed =
+    startedAt === null ? 0 : Math.max(0, Math.floor((now - startedAt) / 1000));
+  const timerText = `${String(Math.floor(elapsed / 60)).padStart(2, "0")}:${String(elapsed % 60).padStart(2, "0")}`;
+
+  async function finish() {
+    if (finishing) return;
+    setFinishing(true);
+    setFinishError("");
+    try {
+      const identity = await getDeviceIdentity();
+      if (!identity) throw new Error("Offline storage is unavailable");
+      await queueAndFlush({
+        clientMutationId: crypto.randomUUID(),
+        deviceId: identity.id,
+        entityType: "workout",
+        entityId: workout.id,
+        operation: "update-workout",
+        baseRevision: workout.revision,
+        occurredAt: new Date().toISOString(),
+        payload: {
+          sessionId: workout.id,
+          action: "complete",
+          quickReview: null,
+          note: null,
+        },
+      });
+      window.sessionStorage.setItem("setline-just-completed", workout.id);
+      window.sessionStorage.removeItem(`setline-exercise-${workout.id}`);
+      window.sessionStorage.removeItem(`setline-set-start-${workout.id}`);
+      onChanged();
+    } catch {
+      setFinishError(
+        "セッションを完了できませんでした。最新状態を確認してください。",
+      );
+    } finally {
+      setFinishing(false);
+    }
+  }
+
+  if (workout.status === "paused") {
+    return <WorkoutActions workout={workout} onChanged={onChanged} />;
+  }
+  if (allDone && !selected) {
+    return (
+      <div className="sp-workout-screen text-center">
+        <h1 className="text-3xl font-semibold">すべてのセットが終了しました</h1>
+        <p className="mt-4 text-[var(--muted)]">記録を保存して終了します。</p>
+        {finishError ? (
+          <p className="mt-4 text-[var(--danger)]" role="alert">
+            {finishError}
+          </p>
+        ) : null}
+        <button
+          className="sp-primary-button"
+          type="button"
+          disabled={finishing}
+          onClick={finish}
+        >
+          トレーニングを完了
+        </button>
+      </div>
+    );
+  }
+  if (!selected || !pending || (!startedAt && !selectedHasRest)) {
+    return (
+      <div className="sp-workout-screen">
+        <header className="text-center">
+          <h1 className="text-2xl font-semibold">
+            {selected && !pending ? "セット実績と次の種目" : "今から行う種目"}
+          </h1>
+          <p className="mt-2 text-sm text-[var(--muted)]">
+            上下にスワイプして種目を選択します。
+          </p>
+        </header>
+        {selected && !pending && completed ? (
+          <section>
+            <h2 className="text-center text-lg font-medium">
+              {selected.exercise.name} の結果
+            </h2>
+            <SetEditor
+              key={completed.id}
+              workout={workout}
+              exercise={selected}
+              set={completed}
+              disabled={false}
+              onChanged={onChanged}
+              mobile
+            />
+          </section>
+        ) : null}
+        {finishError ? (
+          <p className="text-sm text-[var(--danger)]" role="alert">
+            {finishError}
+          </p>
+        ) : null}
+        {allDone ? (
+          <button
+            className="sp-primary-button"
+            type="button"
+            disabled={finishing}
+            onClick={finish}
+          >
+            トレーニングを完了
+          </button>
+        ) : (
+          <>
+            <div className="sp-exercise-picker">
+              <IconChevronUp aria-hidden="true" size={28} />
+              <select
+                aria-label="今から行う種目"
+                value={candidate?.id ?? ""}
+                onChange={(event) => setCandidateId(event.target.value)}
+              >
+                {available.map((exercise) => (
+                  <option key={exercise.id} value={exercise.id}>
+                    {exercise.exercise.name}
+                  </option>
+                ))}
+              </select>
+              <IconChevronDown aria-hidden="true" size={28} />
+            </div>
+            <button
+              className="sp-primary-button"
+              type="button"
+              onClick={() => {
+                setExerciseId(candidate.id);
+                window.sessionStorage.setItem(
+                  `setline-exercise-${workout.id}`,
+                  candidate.id,
+                );
+                const now = Date.now();
+                setStartedAt(now);
+                window.sessionStorage.setItem(
+                  `setline-set-start-${workout.id}`,
+                  String(now),
+                );
+              }}
+            >
+              この種目を始める
+            </button>
+          </>
+        )}
+        <details className="mt-4 text-sm text-[var(--muted)]">
+          <summary>セッション操作</summary>
+          <WorkoutActions workout={workout} onChanged={onChanged} />
+        </details>
+      </div>
+    );
+  }
+  if (selectedHasRest && completed) {
+    return (
+      <div className="sp-workout-screen">
+        <h1 className="text-center text-xl font-semibold">
+          {selected.exercise.name}
+        </h1>
+        <RestTimer
+          workout={workout}
+          onChanged={() => {
+            const now = Date.now();
+            setStartedAt(now);
+            window.sessionStorage.setItem(
+              `setline-set-start-${workout.id}`,
+              String(now),
+            );
+            onChanged();
+          }}
+          mobile
+        />
+        <div className="mt-6 text-center">
+          <p className="text-sm text-[var(--muted)]">このセットの結果</p>
+          <p className="mt-2 text-xl">
+            {completed.actualRep ??
+              `左${completed.leftRep}・右${completed.rightRep}`}{" "}
+            REP / RPE {completed.rpe}
+          </p>
+          <SetEditor
+            workout={workout}
+            exercise={selected}
+            set={completed}
+            disabled={false}
+            onChanged={() => {
+              const now = Date.now();
+              setStartedAt(now);
+              window.sessionStorage.setItem(
+                `setline-set-start-${workout.id}`,
+                String(now),
+              );
+              onChanged();
+            }}
+            mobile
+          />
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="sp-workout-screen">
+      <header className="text-center">
+        <h1 className="text-2xl font-semibold">{selected.exercise.name}</h1>
+        <p className="mt-2">
+          SET {pending.orderIndex + 1} /{" "}
+          {selected.sets.filter((set) => set.kind === pending.kind).length}
         </p>
       </header>
-      {workout.status === "paused" ? (
-        <output className="block rounded-xl border border-[var(--warning)] p-4 text-sm">
-          一時中断中です。再開するとセットを記録できます。
-        </output>
-      ) : null}
-      {workout.restEndsAt ? (
-        <RestTimer workout={workout} onChanged={onChanged} />
-      ) : null}
-      <div className="grid gap-4">
-        {workout.exercises.map((exercise) => (
-          <article
-            key={exercise.id}
-            className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5"
-          >
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div>
-                <p className="text-sm text-[var(--muted)]">
-                  {exercise.slot.name}
-                </p>
-                <h2 className="mt-1 text-xl font-medium">
-                  {exercise.exercise.name}
-                </h2>
-              </div>
-              <span className="rounded-full bg-[var(--surface-2)] px-3 py-1 text-xs">
-                {exercise.status}
-              </span>
-            </div>
-            <p className="mt-3 text-sm text-[var(--muted)]">
-              推薦 {exercise.recommendation.weightGrams / 1000}kg ×{" "}
-              {exercise.recommendation.rep}REP
-              {exercise.recommendation.targetRpe
-                ? ` / 目標RPE ${exercise.recommendation.targetRpe}`
-                : ""}
-            </p>
-            {exercise.recommendation.reasonCode ? (
-              <div className="mt-2 text-sm text-[var(--muted)]">
-                <p>
-                  理由：
-                  {recommendationReasonText(
-                    exercise.recommendation.reasonCode,
-                    exercise.recommendation.params,
-                  )}
-                </p>
-                {exercise.recommendation.previous ? (
-                  <p>
-                    前回実績：
-                    {exercise.recommendation.previous.weightGrams / 1000}kg /{" "}
-                    {exercise.recommendation.previous.leftRep !== null &&
-                    exercise.recommendation.previous.rightRep !== null
-                      ? `左${exercise.recommendation.previous.leftRep}・右${exercise.recommendation.previous.rightRep}REP`
-                      : `${exercise.recommendation.previous.rep}REP`}
-                    {exercise.recommendation.previous.rpe !== null
-                      ? ` / RPE ${exercise.recommendation.previous.rpe}`
-                      : ""}
-                  </p>
-                ) : null}
-                {exercise.recommendation.usedSetIds ? (
-                  <p>
-                    参照セット {exercise.recommendation.usedSetIds.length}件
-                  </p>
-                ) : null}
-              </div>
-            ) : null}
-            <div className="mt-4 grid gap-3">
-              {exercise.sets.map((set) => (
-                <SetEditor
-                  key={set.id}
-                  workout={workout}
-                  exercise={exercise}
-                  set={set}
-                  disabled={workout.status !== "in-progress"}
-                  onChanged={onChanged}
-                />
-              ))}
-            </div>
-          </article>
-        ))}
+      <div
+        className="sp-timer-ring"
+        role="timer"
+        aria-label={`セット経過 ${timerText}`}
+      >
+        {timerText}
       </div>
-      <WorkoutActions workout={workout} onChanged={onChanged} />
-    </section>
+      <p className="text-center text-sm text-[var(--muted)]">推奨重量・回数</p>
+      <p className="sp-recommendation">
+        {(pending.recommendedWeightGrams ?? 0) / 1000} kg ×{" "}
+        {pending.recommendedRep ?? 0} REP
+      </p>
+      <SetEditor
+        key={pending.id}
+        workout={workout}
+        exercise={selected}
+        set={pending}
+        disabled={false}
+        onChanged={() => {
+          setStartedAt(null);
+          window.sessionStorage.removeItem(`setline-set-start-${workout.id}`);
+          onChanged();
+        }}
+        mobile
+      />
+    </div>
   );
 }
 
@@ -421,12 +885,14 @@ function SetEditor({
   set,
   disabled,
   onChanged,
+  mobile = false,
 }: {
   workout: Workout;
   exercise: Workout["exercises"][number];
   set: WorkoutSet;
   disabled: boolean;
   onChanged: () => void;
+  mobile?: boolean;
 }) {
   const [weight, setWeight] = useState(
     String((set.actualWeightGrams ?? set.recommendedWeightGrams ?? 0) / 1000),
@@ -466,9 +932,15 @@ function SetEditor({
   const [skipNote, setSkipNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [selectedRpe, setSelectedRpe] = useState<number>(
+    set.rpe ?? set.targetRpe ?? 7,
+  );
   const unilateral = exercise.exercise.weightMode === "unilateral";
 
-  async function save(action: "complete" | "skip" | "undo", rpe?: number) {
+  async function save(
+    action: "complete" | "skip" | "undo" | "edit",
+    rpe?: number,
+  ) {
     if (busy) return;
     setBusy(true);
     setError("");
@@ -504,9 +976,102 @@ function SetEditor({
     }
   }
 
+  if (mobile && set.status === "completed") {
+    return (
+      <fieldset
+        className="mt-4 grid grid-cols-2 gap-3 border-t border-[var(--border)] pt-4"
+        disabled={disabled || busy}
+      >
+        <legend className="sr-only">このセットの結果を修正</legend>
+        <label className="grid gap-1 text-sm">
+          重量 kg
+          <input
+            className={inputClass}
+            type="number"
+            min="0"
+            step={exercise.exercise.minIncrementGrams / 1000}
+            value={weight}
+            onChange={(event) => setWeight(event.target.value)}
+          />
+        </label>
+        {unilateral ? (
+          <>
+            <label className="grid gap-1 text-sm">
+              左REP
+              <input
+                className={inputClass}
+                type="number"
+                min="0"
+                value={leftRep}
+                onChange={(event) => setLeftRep(event.target.value)}
+              />
+            </label>
+            <label className="grid gap-1 text-sm">
+              右REP
+              <input
+                className={inputClass}
+                type="number"
+                min="0"
+                value={rightRep}
+                onChange={(event) => setRightRep(event.target.value)}
+              />
+            </label>
+          </>
+        ) : (
+          <label className="grid gap-1 text-sm">
+            REP
+            <select
+              className={inputClass}
+              value={rep}
+              onChange={(event) => setRep(event.target.value)}
+            >
+              {repOptions.map((value) => (
+                <option key={value} value={value}>
+                  {value}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <label className="grid gap-1 text-sm">
+          RPE
+          <select
+            className={inputClass}
+            value={selectedRpe}
+            onChange={(event) => setSelectedRpe(Number(event.target.value))}
+          >
+            {rpeValues.map((value) => (
+              <option key={value} value={value}>
+                {value}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button
+          className="col-span-2 min-h-11 rounded-xl border border-[var(--border)]"
+          type="button"
+          onClick={() => save("edit", selectedRpe)}
+        >
+          結果を保存
+        </button>
+        {error ? (
+          <p className="col-span-2 text-sm text-[var(--danger)]" role="alert">
+            {error}
+          </p>
+        ) : null}
+      </fieldset>
+    );
+  }
+
   if (set.status !== "pending") {
     return (
-      <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-4">
+      <div
+        className={
+          mobile
+            ? "mt-4"
+            : "rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-4"
+        }
+      >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm">
             {set.kind === "warmup"
@@ -520,7 +1085,7 @@ function SetEditor({
             isDisabled={disabled || busy}
             onPress={() => save("undo")}
           >
-            Undo
+            {mobile ? "このセットを修正" : "Undo"}
           </Button>
         </div>
         {set.status === "completed" ? (
@@ -542,9 +1107,153 @@ function SetEditor({
     );
   }
 
+  if (mobile && set.kind === "work") {
+    return (
+      <fieldset
+        className="flex flex-1 flex-col border-0 p-0"
+        disabled={disabled || busy}
+      >
+        <legend className="sr-only">セット {set.orderIndex + 1}</legend>
+        <details className="mt-4 rounded-xl border border-[var(--border)] p-3 text-sm">
+          <summary className="cursor-pointer">重量・REP・RPEを調整</summary>
+          <div className="mt-4 grid grid-cols-2 gap-3">
+            <label className="grid gap-1">
+              重量 kg
+              <input
+                className={inputClass}
+                type="number"
+                min="0"
+                step={exercise.exercise.minIncrementGrams / 1000}
+                value={weight}
+                onChange={(event) => setWeight(event.target.value)}
+              />
+            </label>
+            {unilateral ? (
+              <>
+                <label className="grid gap-1">
+                  左REP
+                  <select
+                    className={inputClass}
+                    value={leftRep}
+                    onChange={(event) => setLeftRep(event.target.value)}
+                  >
+                    {repOptions.map((value) => (
+                      <option key={value} value={value}>
+                        {value}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="grid gap-1">
+                  右REP
+                  <select
+                    className={inputClass}
+                    value={rightRep}
+                    onChange={(event) => setRightRep(event.target.value)}
+                  >
+                    {repOptions.map((value) => (
+                      <option key={value} value={value}>
+                        {value}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </>
+            ) : (
+              <label className="grid gap-1">
+                REP
+                <select
+                  className={inputClass}
+                  value={rep}
+                  onChange={(event) => setRep(event.target.value)}
+                >
+                  {repOptions.map((value) => (
+                    <option key={value} value={value}>
+                      {value}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <label className="grid gap-1">
+              RPE
+              <select
+                className={inputClass}
+                value={selectedRpe}
+                onChange={(event) => setSelectedRpe(Number(event.target.value))}
+              >
+                {rpeValues.map((value) => (
+                  <option key={value} value={value}>
+                    {value}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        </details>
+        <button
+          className="sp-primary-button mt-auto"
+          type="button"
+          onClick={() => save("complete", selectedRpe)}
+        >
+          REST
+        </button>
+        <details className="mt-4 text-sm text-[var(--muted)]">
+          <summary>このセットをスキップ</summary>
+          <label className="mt-3 grid gap-1">
+            理由
+            <select
+              className={inputClass}
+              value={skipReason}
+              onChange={(event) =>
+                setSkipReason(event.target.value as typeof skipReason)
+              }
+            >
+              {skipReasons.map((reason) => (
+                <option key={reason} value={reason}>
+                  {skipLabels[reason]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="mt-3 grid gap-1">
+            メモ{skipReason === "other" ? "（必須）" : "（任意）"}
+            <input
+              className={inputClass}
+              value={skipNote}
+              onChange={(event) => setSkipNote(event.target.value)}
+            />
+          </label>
+          <button
+            className="mt-3 min-h-11 rounded-xl border border-[var(--border)] px-4"
+            type="button"
+            disabled={skipReason === "other" && !skipNote.trim()}
+            onClick={() => save("skip")}
+          >
+            スキップ
+          </button>
+          {skipReason === "pain" ? (
+            <p className="mt-2 text-[var(--warning)]">
+              痛みが続く場合は無理に再開せず、必要に応じて専門家へ相談してください。
+            </p>
+          ) : null}
+        </details>
+        {error ? (
+          <p className="mt-3 text-sm text-[var(--danger)]" role="alert">
+            {error}
+          </p>
+        ) : null}
+      </fieldset>
+    );
+  }
+
   return (
     <fieldset
-      className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-4"
+      className={
+        mobile
+          ? "mt-4 border-0 p-0"
+          : "rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-4"
+      }
       disabled={disabled || busy}
     >
       <legend className="px-1 text-sm font-medium">
@@ -552,7 +1261,11 @@ function SetEditor({
           ? "ウォームアップ"
           : `セット ${set.orderIndex + 1}`}
       </legend>
-      <div className="mt-2 grid gap-3 sm:grid-cols-3">
+      <div
+        className={
+          mobile ? "grid grid-cols-2 gap-3" : "mt-2 grid gap-3 sm:grid-cols-3"
+        }
+      >
         <label className="grid gap-1 text-sm">
           重量（kg）
           <input
@@ -676,9 +1389,11 @@ function SetEditor({
 function RestTimer({
   workout,
   onChanged,
+  mobile = false,
 }: {
   workout: Workout;
   onChanged: () => void;
+  mobile?: boolean;
 }) {
   const [now, setNow] = useState(Date.now());
   const [muted, setMuted] = useState(false);
@@ -695,6 +1410,14 @@ function RestTimer({
   const next = workout.exercises
     .flatMap((exercise) => exercise.sets.map((set) => ({ exercise, set })))
     .find(({ set }) => set.status === "pending");
+  const restStartedAt = workout.exercises
+    .flatMap((exercise) => exercise.sets)
+    .find(
+      (set) => set.restEndsAt === workout.restEndsAt && set.completedAt,
+    )?.completedAt;
+  const elapsedSeconds = restStartedAt
+    ? Math.max(0, Math.floor((now - restStartedAt) / 1000))
+    : 0;
   useEffect(() => {
     if (
       !workout.restEndsAt ||
@@ -733,59 +1456,123 @@ function RestTimer({
   }
   return (
     <aside
-      className="sticky top-3 z-10 rounded-xl border border-[var(--foreground)] bg-[var(--surface-2)] p-4"
+      className={
+        mobile
+          ? "mt-6 text-center"
+          : "sticky top-3 z-10 rounded-xl border border-[var(--foreground)] bg-[var(--surface-2)] p-4"
+      }
       aria-label="休憩タイマー"
     >
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="flex items-center gap-2">
-          <IconClock aria-hidden="true" size={20} /> REST{" "}
-          <span className="text-2xl font-semibold" aria-hidden="true">
-            {seconds > 0
-              ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`
-              : "休憩終了"}
-          </span>
-          {seconds === 0 ? <output className="sr-only">休憩終了</output> : null}
-        </p>
-        <div className="flex flex-wrap gap-2">
-          <Button
-            size="sm"
-            variant="secondary"
-            onPress={() => change("adjust-rest", -30)}
-          >
-            -30秒
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            onPress={() => change("adjust-rest", 30)}
-          >
-            +30秒
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            aria-pressed={muted}
-            onPress={() => setMuted((value) => !value)}
-          >
-            {muted ? "ミュート中" : "MUTE"}
-          </Button>
-          <Button size="sm" onPress={() => change("end-rest")}>
-            今すぐ開始
-          </Button>
-        </div>
-      </div>
-      {next ? (
-        <p className="mt-2 text-sm text-[var(--muted)]">
-          次: {next.exercise.exercise.name} /{" "}
-          {(next.set.recommendedWeightGrams ?? 0) / 1000}kg ×{" "}
-          {next.set.recommendedRep ?? 0}REP
-        </p>
-      ) : null}
-      {error ? (
-        <p className="mt-2 text-sm text-[var(--danger)]" role="alert">
-          {error}
-        </p>
-      ) : null}
+      {mobile ? (
+        <>
+          <p className="text-2xl font-semibold">
+            {seconds > 0 ? "休憩中" : "休憩終了"}
+          </p>
+          {seconds > 0 ? (
+            <p className="mt-1 text-sm text-[var(--muted)]">
+              残り {Math.floor(seconds / 60)}:
+              {String(seconds % 60).padStart(2, "0")}
+            </p>
+          ) : (
+            <p className="mt-1 text-sm text-[var(--muted)]">
+              {Math.floor(elapsedSeconds / 60)}:
+              {String(elapsedSeconds % 60).padStart(2, "0")} 経過
+            </p>
+          )}
+          {seconds === 0 ? (
+            <button
+              className="sp-timer-ring sp-timer-start"
+              type="button"
+              onClick={() => change("end-rest")}
+            >
+              START
+            </button>
+          ) : (
+            <div
+              className="sp-timer-ring"
+              role="timer"
+              aria-label={`休憩残り ${seconds}秒`}
+            >
+              {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
+            </div>
+          )}
+          <div className="mt-3 flex justify-center gap-3 text-sm">
+            <button type="button" onClick={() => change("adjust-rest", -30)}>
+              −30秒
+            </button>
+            <button type="button" onClick={() => change("adjust-rest", 30)}>
+              ＋30秒
+            </button>
+            <button
+              type="button"
+              aria-pressed={muted}
+              onClick={() => setMuted((value) => !value)}
+            >
+              {muted ? "音を出す" : "消音"}
+            </button>
+          </div>
+          {error ? (
+            <p className="mt-2 text-[var(--danger)]" role="alert">
+              {error}
+            </p>
+          ) : null}
+        </>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="flex items-center gap-2">
+              <IconClock aria-hidden="true" size={20} /> REST{" "}
+              <span className="text-2xl font-semibold" aria-hidden="true">
+                {seconds > 0
+                  ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`
+                  : "休憩終了"}
+              </span>
+              {seconds === 0 ? (
+                <output className="sr-only">休憩終了</output>
+              ) : null}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                onPress={() => change("adjust-rest", -30)}
+              >
+                -30秒
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                onPress={() => change("adjust-rest", 30)}
+              >
+                +30秒
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                aria-pressed={muted}
+                onPress={() => setMuted((value) => !value)}
+              >
+                {muted ? "ミュート中" : "MUTE"}
+              </Button>
+              <Button size="sm" onPress={() => change("end-rest")}>
+                今すぐ開始
+              </Button>
+            </div>
+          </div>
+          {next ? (
+            <p className="mt-2 text-sm text-[var(--muted)]">
+              次: {next.exercise.exercise.name} /{" "}
+              {(next.set.recommendedWeightGrams ?? 0) / 1000}kg ×{" "}
+              {next.set.recommendedRep ?? 0}REP
+            </p>
+          ) : null}
+          {error ? (
+            <p className="mt-2 text-sm text-[var(--danger)]" role="alert">
+              {error}
+            </p>
+          ) : null}
+        </>
+      )}
     </aside>
   );
 }

@@ -113,6 +113,7 @@ function HistoryDetail() {
   const [initialSets, setInitialSets] = useState<DraftSet[]>([]);
   const [bodyWeight, setBodyWeight] = useState("");
   const [sleep, setSleep] = useState("");
+  const [sleepHours, setSleepHours] = useState("");
   const [fatigue, setFatigue] = useState("");
   const [quickReview, setQuickReview] = useState("");
   const [note, setNote] = useState("");
@@ -154,6 +155,11 @@ function HistoryDetail() {
     setSleep(
       history.readiness?.sleep == null ? "" : String(history.readiness.sleep),
     );
+    setSleepHours(
+      history.readiness?.sleepHours == null
+        ? ""
+        : String(history.readiness.sleepHours),
+    );
     setFatigue(
       history.readiness?.fatigue == null
         ? ""
@@ -191,6 +197,7 @@ function HistoryDetail() {
             readiness: {
               bodyWeightKg: numberOrNull(bodyWeight),
               sleep: numberOrNull(sleep),
+              sleepHours: numberOrNull(sleepHours),
               fatigue: numberOrNull(fatigue),
             },
             review: {
@@ -361,23 +368,37 @@ function HistoryDetail() {
                 />
               </label>
               <label className="grid gap-1">
-                睡眠（1〜5）
+                睡眠時間（h）
                 <input
                   className={inputClass}
                   type="number"
-                  min="1"
-                  max="5"
-                  value={sleep}
-                  onChange={(event) => setSleep(event.target.value)}
+                  min="0"
+                  max="24"
+                  step="0.5"
+                  value={sleepHours}
+                  onChange={(event) => setSleepHours(event.target.value)}
                 />
               </label>
+              {history.readiness?.sleep != null ? (
+                <label className="grid gap-1">
+                  睡眠評価（旧記録・1〜5）
+                  <input
+                    className={inputClass}
+                    type="number"
+                    min="1"
+                    max="5"
+                    value={sleep}
+                    onChange={(event) => setSleep(event.target.value)}
+                  />
+                </label>
+              ) : null}
               <label className="grid gap-1">
-                疲労（1〜5）
+                疲労（1〜10）
                 <input
                   className={inputClass}
                   type="number"
                   min="1"
-                  max="5"
+                  max="10"
                   value={fatigue}
                   onChange={(event) => setFatigue(event.target.value)}
                 />
@@ -398,7 +419,13 @@ function HistoryDetail() {
               </div>
               <div className="flex justify-between gap-3">
                 <dt>睡眠</dt>
-                <dd>{valueOrMissing(detail.readiness?.sleep)}</dd>
+                <dd>
+                  {detail.readiness?.sleepHours != null
+                    ? valueOrMissing(detail.readiness.sleepHours, "h")
+                    : detail.readiness?.sleep != null
+                      ? `${detail.readiness.sleep}（旧評価）`
+                      : "未入力"}
+                </dd>
               </div>
               <div className="flex justify-between gap-3">
                 <dt>疲労</dt>

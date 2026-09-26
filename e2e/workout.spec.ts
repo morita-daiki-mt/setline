@@ -6,25 +6,24 @@ test("keeps workout controls keyboard reachable at 320px", async ({
   context,
   page,
 }, testInfo) => {
+  test.skip(testInfo.project.name === "mobile", "SP flow has its own test");
   await useWorkoutFixture(context, testInfo);
   await page.setViewportSize({ width: 320, height: 844 });
   await page.goto("/");
 
-  const start = page.getByRole("button", { name: "トレーニングを開始" });
+  await page.waitForLoadState("networkidle");
+  const start = page.getByRole("button", { name: /START/ });
   await start.focus();
   await expect(start).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(
-    page.getByRole("heading", { name: "セッション", exact: true }),
+    page.getByRole("heading", { name: "今から行う種目" }),
   ).toBeVisible();
-
-  const rpeButton = page.getByRole("button", {
-    name: /セット 1 RPE 8で完了/,
-  });
-  await rpeButton.first().focus();
-  await expect(rpeButton.first()).toBeFocused();
+  const select = page.getByRole("button", { name: "この種目を始める" });
+  await select.focus();
+  await expect(select).toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(page.getByText("セット 1 / completed")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "E2Eプレス" })).toBeVisible();
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth,
@@ -36,6 +35,7 @@ test("rejects cross-origin server-function requests", async ({
   context,
   page,
 }, testInfo) => {
+  test.skip(testInfo.project.name === "mobile", "desktop control label");
   await useWorkoutFixture(context, testInfo);
   await page.goto("/");
 
@@ -67,7 +67,24 @@ test("runs online workout state transitions", async ({
   context,
   page,
 }, testInfo) => {
+  test.skip(testInfo.project.name === "mobile", "desktop flow");
   await useWorkoutFixture(context, testInfo);
+  execFileSync(
+    "pnpm",
+    [
+      "exec",
+      "wrangler",
+      "d1",
+      "execute",
+      "setline",
+      "--local",
+      "--persist-to",
+      "/tmp/setline-e2e",
+      "--command",
+      "UPDATE exercise_slot SET setCount = 2 WHERE id = 'e2e-slot'; UPDATE cycle_slot_selection SET snapshot = json_set(snapshot, '$.slot.setCount', 2) WHERE id = 'e2e-selection'",
+    ],
+    { stdio: "ignore" },
+  );
   await page.goto("/");
 
   await expect(
@@ -82,7 +99,9 @@ test("runs online workout state transitions", async ({
     name: /セット 1 RPE 8で完了/,
   });
   await rpeButton.first().click();
-  await expect(page.getByLabel("休憩タイマー")).toBeVisible();
+  await expect(
+    page.getByRole("complementary", { name: "休憩タイマー" }),
+  ).toBeVisible();
   await page.getByRole("button", { name: "Undo" }).click();
   await rpeButton.first().click();
   const warmupButtons = page
@@ -101,6 +120,7 @@ test("runs online workout state transitions", async ({
     page.getByText("一時中断中です。再開するとセットを記録できます。"),
   ).toBeVisible();
   await page.getByRole("button", { name: "再開" }).click();
+  await page.getByRole("button", { name: /セット 2 RPE 8で完了/ }).click();
   const completeButton = page
     .getByLabel("セッション操作")
     .getByRole("button", { name: "完了", exact: true });
@@ -110,7 +130,7 @@ test("runs online workout state transitions", async ({
   await expect(
     page.getByRole("heading", { name: "Week 2 のトレーニング" }),
   ).toBeVisible();
-  await page.getByLabel("取消理由").fill("完了取消の確認");
+  await page.getByRole("textbox", { name: "取消理由" }).fill("完了取消の確認");
   await page.getByRole("button", { name: "セッションを取消" }).click();
   await expect(
     page.getByRole("button", { name: "セッションを復元" }),
@@ -122,22 +142,31 @@ test("runs online workout state transitions", async ({
 
   await page.getByRole("button", { name: "トレーニングを開始" }).click();
   await page.getByRole("button", { name: "部分完了" }).click();
-  await expect(page.getByText(/partially-completed/)).toBeVisible();
-  await page.getByLabel("取消理由").fill("部分完了取消の確認");
+  await expect(
+    page.locator("p:visible").filter({ hasText: /partially-completed/ }),
+  ).toBeVisible();
+  await page
+    .getByRole("textbox", { name: "取消理由" })
+    .fill("部分完了取消の確認");
   await page.getByRole("button", { name: "セッションを取消" }).click();
   await page.getByRole("button", { name: "セッションを復元" }).click();
-  await expect(page.getByText(/partially-completed/)).toBeVisible();
+  await expect(
+    page.locator("p:visible").filter({ hasText: /partially-completed/ }),
+  ).toBeVisible();
 });
 
 test("shows a completed workout in history and opens its snapshot", async ({
   context,
   page,
 }, testInfo) => {
+  test.skip(testInfo.project.name === "mobile", "desktop flow");
   await useWorkoutFixture(context, testInfo);
   await page.goto("/");
   await page.getByRole("button", { name: "トレーニングを開始" }).click();
   await page.getByRole("button", { name: "部分完了", exact: true }).click();
-  await expect(page.getByText(/partially-completed/)).toBeVisible();
+  await expect(
+    page.locator("p:visible").filter({ hasText: /partially-completed/ }),
+  ).toBeVisible();
 
   await page.getByRole("link", { name: "履歴" }).first().click();
   await expect(
@@ -152,17 +181,26 @@ test("shows a completed workout in history and opens its snapshot", async ({
   await expect(
     page.getByRole("heading", { name: "E2Eプレス", exact: true }),
   ).toBeVisible();
+  await expect(
+    page
+      .getByRole("heading", { name: "コンディション", exact: true })
+      .locator("..")
+      .getByText("未入力", { exact: true }),
+  ).toHaveCount(3);
 });
 
 test("edits a history record and opens progress", async ({
   context,
   page,
 }, testInfo) => {
+  test.skip(testInfo.project.name === "mobile", "desktop flow");
   await useWorkoutFixture(context, testInfo);
   await page.goto("/");
   await page.getByRole("button", { name: "トレーニングを開始" }).click();
   await page.getByRole("button", { name: "部分完了", exact: true }).click();
-  await expect(page.getByText(/partially-completed/)).toBeVisible();
+  await expect(
+    page.locator("p:visible").filter({ hasText: /partially-completed/ }),
+  ).toBeVisible();
 
   await page.getByRole("link", { name: "履歴" }).first().click();
   await page.locator('a[href^="/history/"]:visible').click();
@@ -258,4 +296,208 @@ test("keeps delayed history pages out of a new filter and renders missing readin
     page.getByRole("heading", { name: "履歴詳細", exact: true }),
   ).toBeVisible();
   await expect(page.getByText("未入力", { exact: true })).toHaveCount(3);
+});
+
+test("runs the SP workout flow through completion", async ({
+  context,
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "mobile", "SP flow");
+  await useWorkoutFixture(context, testInfo);
+  await page.goto("/");
+  await page.waitForLoadState("networkidle");
+  await page.getByRole("button", { name: /START/ }).click();
+  await expect(
+    page.getByRole("heading", { name: "今から行う種目" }),
+  ).toBeVisible();
+  for (let index = 0; index < 3; index += 1) {
+    await page.getByRole("button", { name: "この種目を始める" }).click();
+    await page
+      .getByRole("button", {
+        name: /ウォームアップ段階 \d+ 重量 .*kg .*REPで完了/,
+      })
+      .click();
+    if (index === 0) {
+      await page.reload();
+      await expect(
+        page.getByRole("heading", { name: "今から行う種目" }),
+      ).toBeVisible();
+    }
+  }
+  await page.getByRole("button", { name: "この種目を始める" }).click();
+  await expect(page.getByRole("timer", { name: /セット経過/ })).toBeVisible();
+  await page.getByText("重量・REP・RPEを調整").click();
+  await page.getByRole("combobox", { name: "RPE" }).selectOption("8");
+  await page.getByRole("button", { name: "REST" }).click();
+  await expect(
+    page.getByRole("heading", { name: "セット実績と次の種目" }),
+  ).toBeVisible();
+  await page.getByRole("combobox", { name: "REP" }).selectOption("6");
+  await page.getByRole("button", { name: "結果を保存" }).click();
+  await page.getByRole("button", { name: "トレーニングを完了" }).click();
+  await expect(
+    page.getByRole("heading", { name: "お疲れ様でした" }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+  await page.locator("header summary").click();
+  await page.getByRole("link", { name: "履歴" }).first().click();
+  await page.locator('a[href^="/history/"]:visible').click();
+  await expect(page.getByText("7h", { exact: true })).toBeVisible();
+});
+
+test("sets up a DAY menu on SP", async ({ context, page }, testInfo) => {
+  test.skip(testInfo.project.name !== "mobile", "SP setup");
+  await useWorkoutFixture(context, testInfo);
+  execFileSync(
+    "pnpm",
+    [
+      "exec",
+      "wrangler",
+      "d1",
+      "execute",
+      "setline",
+      "--local",
+      "--persist-to",
+      "/tmp/setline-e2e",
+      "--command",
+      "DELETE FROM cycle_target WHERE cycleId = 'e2e-cycle'; DELETE FROM cycle_slot_selection WHERE cycleId = 'e2e-cycle'; DELETE FROM cycle WHERE id = 'e2e-cycle'",
+    ],
+    { stdio: "ignore" },
+  );
+  await page.goto("/");
+  await page.waitForLoadState("networkidle");
+  await expect(
+    page.getByRole("heading", { name: "Day E2E のメニュー" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "E2Eプレス" }).click();
+  await page.getByRole("spinbutton", { name: "重量 kg" }).fill("22");
+  await page.getByRole("button", { name: "閉じる", exact: true }).click();
+  await page.getByRole("button", { name: "＋ 種目を追加" }).click();
+  const addExercise = page.getByRole("dialog", { name: "種目を追加" });
+  await addExercise.getByRole("textbox", { name: "種目名" }).fill("新しい種目");
+  await addExercise.getByRole("button", { name: "種目を追加" }).click();
+  await expect(page.getByRole("button", { name: "新しい種目" })).toBeVisible();
+  await page.getByRole("button", { name: "E2Eプレス" }).click();
+  await expect(page.getByRole("spinbutton", { name: "重量 kg" })).toHaveValue(
+    "22",
+  );
+  await expect(page.getByRole("dialog", { name: "種目を変更" })).toBeVisible();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "E2Eプレス" })
+    .click();
+  await page.getByRole("button", { name: "メニューを確定する" }).click();
+  await expect(
+    page.getByRole("heading", { name: "今日のトレーニング" }),
+  ).toBeVisible();
+});
+
+test("removes and restores a DAY menu exercise on SP", async ({
+  context,
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "mobile", "SP setup");
+  await useWorkoutFixture(context, testInfo);
+  execFileSync(
+    "pnpm",
+    [
+      "exec",
+      "wrangler",
+      "d1",
+      "execute",
+      "setline",
+      "--local",
+      "--persist-to",
+      "/tmp/setline-e2e",
+      "--command",
+      `DELETE FROM cycle_target WHERE cycleId = 'e2e-cycle';
+      DELETE FROM cycle_slot_selection WHERE cycleId = 'e2e-cycle';
+      DELETE FROM cycle WHERE id = 'e2e-cycle';
+      INSERT INTO exercise (id, ownerId, name, weightMode, unit, minIncrementGrams, note, referenceUrl, createdAt, updatedAt)
+      VALUES ('e2e-extra', 'e2e-owner', 'E2Eロウ', 'external', 'kg', 1000, NULL, NULL, 0, 0);
+      INSERT INTO exercise_slot (id, dayId, orderIndex, name, setCount, repMin, repMax, targetRpe, restMinSeconds, restMaxSeconds, ruleId)
+      VALUES ('e2e-slot-extra', 'e2e-day', 1, 'サブ', 1, 5, 8, 8, 60, 90, NULL);
+      INSERT INTO slot_option (id, slotId, exerciseId, orderIndex)
+      VALUES ('e2e-option-extra', 'e2e-slot-extra', 'e2e-extra', 0);
+      UPDATE program SET dayCount = 2 WHERE id = 'e2e-program';
+      INSERT INTO program_day (id, programId, orderIndex, name)
+      VALUES ('e2e-day-2', 'e2e-program', 1, 'Day 別');
+      INSERT INTO exercise_slot (id, dayId, orderIndex, name, setCount, repMin, repMax, targetRpe, restMinSeconds, restMaxSeconds, ruleId)
+      VALUES ('e2e-day2-slot-1', 'e2e-day-2', 0, '別1', 1, 5, 8, 8, 60, 90, NULL),
+             ('e2e-day2-slot-2', 'e2e-day-2', 1, '別2', 1, 5, 8, 8, 60, 90, NULL);
+      INSERT INTO slot_option (id, slotId, exerciseId, orderIndex)
+      VALUES ('e2e-day2-option-1', 'e2e-day2-slot-1', 'e2e-exercise', 0),
+             ('e2e-day2-option-2', 'e2e-day2-slot-2', 'e2e-exercise', 0)`,
+    ],
+    { stdio: "ignore" },
+  );
+  await page.goto("/");
+  await page.waitForLoadState("networkidle");
+  await page.getByRole("button", { name: "E2Eロウ" }).click();
+  await page.getByRole("button", { name: "種目を削除" }).click();
+  await expect(page.getByRole("button", { name: "E2Eロウ" })).toHaveCount(0);
+  await page.getByRole("combobox", { name: "DAY" }).selectOption("e2e-day-2");
+  await page.getByRole("button", { name: "E2Eプレス" }).first().click();
+  await expect(page.getByRole("button", { name: "種目を削除" })).toBeEnabled();
+  await page.getByRole("button", { name: "種目を削除" }).click();
+  await page.getByRole("combobox", { name: "DAY" }).selectOption("e2e-day");
+  await page.getByRole("button", { name: /サブを戻す/ }).click();
+  await page.getByRole("button", { name: "E2Eロウ" }).click();
+  await page.getByRole("button", { name: "種目を削除" }).click();
+  await page.getByRole("button", { name: "メニューを確定する" }).click();
+  await page.getByRole("button", { name: /START/ }).click();
+  await expect(
+    page.getByRole("combobox", { name: "今から行う種目" }).getByRole("option"),
+  ).toHaveCount(1);
+});
+
+test("edits REP and RPE during SP rest", async ({
+  context,
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "mobile", "SP rest");
+  await useWorkoutFixture(context, testInfo);
+  execFileSync(
+    "pnpm",
+    [
+      "exec",
+      "wrangler",
+      "d1",
+      "execute",
+      "setline",
+      "--local",
+      "--persist-to",
+      "/tmp/setline-e2e",
+      "--command",
+      "UPDATE exercise_slot SET setCount = 2 WHERE id = 'e2e-slot'; UPDATE cycle_slot_selection SET snapshot = json_set(snapshot, '$.slot.setCount', 2) WHERE id = 'e2e-selection'",
+    ],
+    { stdio: "ignore" },
+  );
+  await page.goto("/");
+  await page.waitForLoadState("networkidle");
+  await page.getByRole("button", { name: /START/ }).click();
+  for (let index = 0; index < 3; index += 1) {
+    await page.getByRole("button", { name: "この種目を始める" }).click();
+    await page
+      .getByRole("button", {
+        name: /ウォームアップ段階 \d+ 重量 .*kg .*REPで完了/,
+      })
+      .click();
+  }
+  await page.getByRole("button", { name: "この種目を始める" }).click();
+  await page.getByRole("button", { name: "REST" }).click();
+  await expect(
+    page.getByRole("complementary", { name: "休憩タイマー" }),
+  ).toBeVisible();
+  await page.getByRole("combobox", { name: "REP" }).selectOption("7");
+  await page.getByRole("combobox", { name: "RPE" }).selectOption("7");
+  await page.getByRole("button", { name: "結果を保存" }).click();
+  await expect(page.getByText("7 REP / RPE 7")).toBeVisible();
+  await expect(
+    page.getByRole("complementary", { name: "休憩タイマー" }),
+  ).toBeVisible();
 });

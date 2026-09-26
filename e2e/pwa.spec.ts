@@ -6,6 +6,10 @@ test("restores and synchronizes an active session while offline", async ({
   page,
 }, testInfo) => {
   test.skip(
+    testInfo.project.name === "mobile",
+    "SP PWA flow has a dedicated test",
+  );
+  test.skip(
     process.env.PLAYWRIGHT_USE_PREVIEW !== "1",
     "PWA E2E requires the built preview server",
   );
@@ -134,6 +138,10 @@ test("starts and finishes a workout offline before synchronizing", async ({
   page,
 }, testInfo) => {
   test.skip(
+    testInfo.project.name === "mobile",
+    "SP PWA flow has a dedicated test",
+  );
+  test.skip(
     process.env.PLAYWRIGHT_USE_PREVIEW !== "1",
     "PWA E2E requires the built preview server",
   );
@@ -146,18 +154,23 @@ test("starts and finishes a workout offline before synchronizing", async ({
     page.getByRole("heading", { name: "セッション", exact: true }),
   ).toBeVisible();
   await page.getByRole("button", { name: "部分完了", exact: true }).click();
-  await expect(page.getByText(/partially-completed/)).toBeVisible();
+  await expect(
+    page.locator("p:visible").filter({ hasText: /partially-completed/ }),
+  ).toBeVisible();
   await expect(page.getByText(/未同期2件/)).toBeVisible();
   await context.setOffline(false);
   await expect(page.getByText("同期済み")).toBeVisible({ timeout: 15_000 });
   await page.reload();
-  await expect(page.getByText(/partially-completed/)).toBeVisible();
+  await expect(
+    page.locator("p:visible").filter({ hasText: /partially-completed/ }),
+  ).toBeVisible();
 });
 
 test("reopens a v1 database with a legacy outbox payload", async ({
   context,
   page,
 }, testInfo) => {
+  test.skip(testInfo.project.name === "mobile", "desktop migration coverage");
   test.skip(
     process.env.PLAYWRIGHT_USE_PREVIEW !== "1",
     "PWA E2E requires the built preview server",
@@ -239,4 +252,50 @@ test("reopens a v1 database with a legacy outbox payload", async ({
     action: "complete",
     rpe: 8,
   });
+});
+
+test("restores and completes the SP workout offline", async ({
+  context,
+  page,
+}, testInfo) => {
+  test.skip(
+    testInfo.project.name !== "mobile" ||
+      process.env.PLAYWRIGHT_USE_PREVIEW !== "1",
+    "SP PWA test requires mobile preview",
+  );
+  await useWorkoutFixture(context, testInfo);
+  await page.goto("/");
+  await page.waitForLoadState("networkidle");
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await context.setOffline(true);
+  await page.getByRole("button", { name: /START/ }).click();
+  await expect(
+    page.getByRole("heading", { name: "今から行う種目" }),
+  ).toBeVisible();
+  for (let index = 0; index < 3; index += 1) {
+    await page.getByRole("button", { name: "この種目を始める" }).click();
+    await page
+      .getByRole("button", {
+        name: /ウォームアップ段階 \d+ 重量 .*kg .*REPで完了/,
+      })
+      .click();
+    await expect(
+      page.getByRole("heading", { name: "今から行う種目" }),
+    ).toBeVisible();
+  }
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(
+    page.getByRole("heading", { name: "今から行う種目" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "この種目を始める" }).click();
+  await page.getByRole("button", { name: "REST" }).click();
+  await page.getByRole("button", { name: "トレーニングを完了" }).click();
+  await expect(
+    page.getByRole("heading", { name: "お疲れ様でした" }),
+  ).toBeVisible();
+  await context.setOffline(false);
+  if (await page.getByRole("button", { name: "再試行" }).isVisible()) {
+    await page.getByRole("button", { name: "再試行" }).click();
+  }
+  await expect(page.getByText("同期済み")).toBeVisible({ timeout: 15_000 });
 });

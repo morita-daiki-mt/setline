@@ -58,6 +58,7 @@ export async function startOfflineWorkout(
   readiness: {
     bodyWeightKg: number | null;
     sleep: number | null;
+    sleepHours?: number | null;
     fatigue: number | null;
   },
 ) {

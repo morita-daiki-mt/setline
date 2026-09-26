@@ -178,10 +178,11 @@ export async function getHistoryDetailForOwner(
     first<{
       bodyWeightGrams: number | null;
       sleep: number | null;
+      sleepHours: number | null;
       fatigue: number | null;
     }>(
       db,
-      "SELECT bodyWeightGrams, sleep, fatigue FROM session_readiness WHERE sessionId = ?",
+      "SELECT bodyWeightGrams, sleep, sleepHours, fatigue FROM session_readiness WHERE sessionId = ?",
       sessionId,
     ),
     first<{

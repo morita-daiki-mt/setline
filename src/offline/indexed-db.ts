@@ -210,6 +210,12 @@ function mutateWorkout(
     const exercises = workout.exercises.map((exercise) => {
       const hasSet = exercise.sets.some((set) => set.id === setId);
       if (!hasSet) return exercise;
+      const hasNextPending = exercise.sets.some(
+        (set) =>
+          set.kind === "work" &&
+          set.orderIndex > (originalSet?.orderIndex ?? -1) &&
+          set.status === "pending",
+      );
       const sets = exercise.sets.map((set) => {
         if (set.id !== setId) return set;
         if (action === "undo") {
@@ -230,11 +236,18 @@ function mutateWorkout(
         const weightKg =
           typeof payload.weightKg === "number"
             ? payload.weightKg
-            : (set.recommendedWeightGrams ?? 0) / 1000;
+            : ((action === "edit"
+                ? set.actualWeightGrams
+                : set.recommendedWeightGrams) ?? 0) / 1000;
         const restEndsAt =
-          action === "complete" && set.kind === "work" && set.restSeconds > 0
-            ? now + set.restSeconds * 1000
-            : null;
+          action === "edit"
+            ? set.restEndsAt
+            : action === "complete" &&
+                set.kind === "work" &&
+                hasNextPending &&
+                set.restSeconds > 0
+              ? now + set.restSeconds * 1000
+              : null;
         return {
           ...set,
           status:
@@ -247,7 +260,7 @@ function mutateWorkout(
             typeof payload.rightRep === "number" ? payload.rightRep : null,
           rpe: typeof payload.rpe === "number" ? payload.rpe : null,
           restEndsAt,
-          completedAt: now,
+          completedAt: action === "edit" ? set.completedAt : now,
           skipReason:
             typeof payload.skipReason === "string" ? payload.skipReason : null,
           skipNote:
@@ -495,6 +508,17 @@ export async function saveOfflineConflict(conflict: OfflineConflict) {
 
 export async function clearOfflineData() {
   if (typeof indexedDB === "undefined") return;
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith("setline-readiness-")) localStorage.removeItem(key);
+  }
+  for (const key of Object.keys(sessionStorage)) {
+    if (
+      key.startsWith("setline-exercise-") ||
+      key.startsWith("setline-set-start-") ||
+      key === "setline-just-completed"
+    )
+      sessionStorage.removeItem(key);
+  }
   // Cleanup must also work after offline access has been disabled by sign-out.
   if (!database) database = new SetlineOfflineDatabase();
   const db = database;

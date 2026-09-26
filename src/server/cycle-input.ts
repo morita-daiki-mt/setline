@@ -10,11 +10,12 @@ const rpe = z.union([
   z.literal(10),
 ]);
 const nullableRpe = rpe.nullable().default(null);
-const MAX_PROGRAM_SLOTS = 20;
-const MAX_PROGRAM_OPTIONS = 100;
+export const MAX_PROGRAM_SLOTS = 20;
+export const MAX_PROGRAM_OPTIONS = 100;
 
 export const manageExerciseInputSchema = z.object({
   id: z.string().trim().min(1).optional(),
+  dayId: z.string().trim().min(1).optional(),
   name: z.string().trim().min(1).max(120),
   weightMode: z.enum(weightModes),
   unit: z.literal("kg").default("kg"),
@@ -132,6 +133,10 @@ export const confirmCycleInputSchema = z.object({
   clientMutationId: z.string().trim().min(1).max(120),
   programId: z.string().trim().min(1),
   startDate: z.iso.date(),
+  removedSlotIds: z
+    .array(z.string().trim().min(1))
+    .max(MAX_PROGRAM_SLOTS)
+    .optional(),
   selections: z
     .array(
       z.object({

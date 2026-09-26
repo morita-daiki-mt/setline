@@ -21,6 +21,8 @@ import {
   createCycleDraftInputSchema,
   createProgramInputSchema,
   kgToGrams,
+  MAX_PROGRAM_OPTIONS,
+  MAX_PROGRAM_SLOTS,
   type ManageExerciseInput,
   type ManageIntensityRuleInput,
   manageExerciseInputSchema,
@@ -629,6 +631,7 @@ export const manageExercise = createServerFn({ method: "POST" })
       badRequest("Minimum increment must be positive");
 
     if (data.id) {
+      if (data.dayId) badRequest("A day can only be set for a new exercise");
       const result = await DB.prepare(
         `UPDATE exercise
          SET name = ?, weightMode = ?, unit = ?, minIncrementGrams = ?,
@@ -651,14 +654,46 @@ export const manageExercise = createServerFn({ method: "POST" })
       return { id: data.id };
     }
 
+    const day = data.dayId
+      ? await first<{ programId: string; nextIndex: number }>(
+          DB,
+          `SELECT pd.programId,
+                  (SELECT COALESCE(MAX(orderIndex), -1) + 1
+                   FROM exercise_slot WHERE dayId = pd.id) AS nextIndex
+           FROM program_day pd
+           JOIN program p ON p.id = pd.programId
+           WHERE pd.id = ? AND p.ownerId = ?`,
+          data.dayId,
+          context.ownerId,
+        )
+      : null;
+    if (data.dayId && !day) notFound("Day not found");
+    if (day) {
+      const counts = await first<{ slotCount: number; optionCount: number }>(
+        DB,
+        `SELECT COUNT(DISTINCT es.id) AS slotCount,
+                COUNT(so.id) AS optionCount
+         FROM exercise_slot es
+         JOIN program_day pd ON pd.id = es.dayId
+         LEFT JOIN slot_option so ON so.slotId = es.id
+         WHERE pd.programId = ?`,
+        day.programId,
+      );
+      if (
+        (counts?.slotCount ?? 0) >= MAX_PROGRAM_SLOTS ||
+        (counts?.optionCount ?? 0) >= MAX_PROGRAM_OPTIONS
+      ) {
+        badRequest("Program slot or option limit reached");
+      }
+    }
     const id = crypto.randomUUID();
-    await DB.prepare(
-      `INSERT INTO exercise
+    const statements = [
+      DB.prepare(
+        `INSERT INTO exercise
        (id, ownerId, name, weightMode, unit, minIncrementGrams,
         note, referenceUrl, createdAt, updatedAt)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-      .bind(
+      ).bind(
         id,
         context.ownerId,
         data.name,
@@ -669,8 +704,39 @@ export const manageExercise = createServerFn({ method: "POST" })
         data.referenceUrl,
         now,
         now,
-      )
-      .run();
+      ),
+    ];
+    if (day && data.dayId) {
+      const slotId = crypto.randomUUID();
+      statements.push(
+        DB.prepare(
+          `INSERT INTO exercise_slot
+           (id, dayId, orderIndex, name, setCount, repMin, repMax,
+            targetRpe, restMinSeconds, restMaxSeconds, ruleId)
+           SELECT ?, ?, ?, ?, 3, 5, 8, 8, 120, 180, NULL
+           WHERE (SELECT COUNT(*) FROM exercise_slot es
+                  JOIN program_day pd ON pd.id = es.dayId
+                  WHERE pd.programId = ?) < ?
+             AND (SELECT COUNT(*) FROM slot_option so
+                  JOIN exercise_slot es ON es.id = so.slotId
+                  JOIN program_day pd ON pd.id = es.dayId
+                  WHERE pd.programId = ?) < ?`,
+        ).bind(
+          slotId,
+          data.dayId,
+          day.nextIndex,
+          data.name,
+          day.programId,
+          MAX_PROGRAM_SLOTS,
+          day.programId,
+          MAX_PROGRAM_OPTIONS,
+        ),
+        DB.prepare(
+          "INSERT INTO slot_option (id, slotId, exerciseId, orderIndex) VALUES (?, ?, ?, 0)",
+        ).bind(crypto.randomUUID(), slotId, id),
+      );
+    }
+    await DB.batch(statements);
     return { id };
   });
 
@@ -845,8 +911,17 @@ export async function confirmCycleForOwner(
   const bySlot = new Map(
     data.selections.map((selection) => [selection.slotId, selection]),
   );
-  if (bySlot.size !== data.selections.length || bySlot.size !== slots.length) {
-    badRequest("Every program slot must have exactly one selection");
+  const removed = new Set(data.removedSlotIds ?? []);
+  if (
+    bySlot.size !== data.selections.length ||
+    removed.size !== (data.removedSlotIds?.length ?? 0) ||
+    bySlot.size + removed.size !== slots.length ||
+    slots.some((slot) => bySlot.has(slot.id) === removed.has(slot.id)) ||
+    loadedProgram.days.some((day) =>
+      day.slots.every((slot) => removed.has(slot.id)),
+    )
+  ) {
+    badRequest("Each day needs at least one selected slot");
   }
 
   const activeWorkout = await activeWorkoutSession(DB, ownerId);
@@ -904,6 +979,7 @@ export async function confirmCycleForOwner(
 
   for (const day of loadedProgram.days) {
     for (const slot of day.slots) {
+      if (removed.has(slot.id)) continue;
       const selection = bySlot.get(slot.id);
       if (!selection) badRequest("Every program slot must have a selection");
       const exercise = slot.options.find(

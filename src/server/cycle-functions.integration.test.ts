@@ -122,6 +122,31 @@ afterEach(() => {
 });
 
 describe("cycle core on a migrated D1 adapter", () => {
+  it("removes one DAY slot while keeping another available to start", async () => {
+    const value = fixture();
+    currentDb = value.db;
+    value.db.exec(`
+      INSERT INTO exercise_slot (id, dayId, orderIndex, name, setCount, repMin, repMax, targetRpe, restMinSeconds, restMaxSeconds, ruleId)
+      VALUES ('slot-extra', 'day-a', 1, 'Extra', 2, 5, 8, 8, 120, 180, NULL);
+      INSERT INTO slot_option (id, slotId, exerciseId, orderIndex)
+      VALUES ('option-extra', 'slot-extra', 'exercise-a2', 0);
+    `);
+    const cycle = await confirmCycleForOwner(value.DB, "owner-a", {
+      ...input("program-a", "slot-a", "exercise-a1"),
+      removedSlotIds: ["slot-extra"],
+    });
+    expect(
+      value.db
+        .prepare("SELECT slotId FROM cycle_slot_selection WHERE cycleId = ?")
+        .all(cycle.cycleId),
+    ).toEqual([{ slotId: "slot-a" }]);
+    await expect(
+      confirmCycleForOwner(value.DB, "owner-a", {
+        ...input("program-a", "slot-a", "exercise-a1", 20, "bad-removed"),
+        removedSlotIds: ["slot-a", "slot-extra"],
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+  });
   it("applies the forward migration with foreign keys enabled", () => {
     const fixtureDb = fixture({ legacyCycle: true });
     currentDb = fixtureDb.db;

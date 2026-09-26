@@ -36,6 +36,7 @@ const migrations = [
   "0008_hesitant_vulture",
   "0009_sour_cable",
   "0010_spotty_the_hand",
+  "0011_mute_black_crow",
 ];
 
 function selectionSnapshot({
@@ -323,7 +324,7 @@ describe("online workout session core", () => {
     });
     const started = await startWorkoutForOwner(DB, "owner-a", {
       dayId: "day-1",
-      readiness: { bodyWeightKg: 70.5, sleep: 4, fatigue: 2 },
+      readiness: { bodyWeightKg: 70.5, sleep: 4, sleepHours: 7, fatigue: 2 },
     });
     let workout = (await getWorkoutDashboardForOwner(DB, "owner-a"))
       .activeSession;
@@ -331,6 +332,9 @@ describe("online workout session core", () => {
     expect(
       db.prepare("SELECT bodyWeightGrams FROM session_readiness").get(),
     ).toEqual({ bodyWeightGrams: 70500 });
+    expect(
+      db.prepare("SELECT sleepHours FROM session_readiness").get(),
+    ).toEqual({ sleepHours: 7 });
 
     const rowSet = workout?.exercises[1]?.sets.find(
       (set) => set.kind === "work",
@@ -473,6 +477,87 @@ describe("online workout session core", () => {
       currentWeek: 2,
       suggestedDayId: "day-1",
     });
+  });
+
+  it("edits a completed set during rest without resetting its timer", async () => {
+    const value = fixture();
+    currentDb = value.db;
+    const started = await startWorkoutForOwner(value.DB, "owner-a", {
+      dayId: "day-1",
+      readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
+    });
+    const workout = (await getWorkoutDashboardForOwner(value.DB, "owner-a"))
+      .activeSession;
+    const set = workout?.exercises[0]?.sets.find(
+      (item) => item.kind === "work",
+    );
+    expect(set).toBeDefined();
+    await recordSetForOwner(value.DB, "owner-a", {
+      sessionId: started.sessionId,
+      setId: set?.id ?? "",
+      action: "complete",
+      rpe: 8,
+    });
+    const before = value.db
+      .prepare(
+        "SELECT actualRep, rpe, restEndsAt, completedAt FROM set_log WHERE id = ?",
+      )
+      .get(set?.id ?? "") as {
+      actualRep: number;
+      rpe: number;
+      restEndsAt: number;
+      completedAt: number;
+    };
+    await recordSetForOwner(value.DB, "owner-a", {
+      sessionId: started.sessionId,
+      setId: set?.id ?? "",
+      action: "edit",
+      weightKg: 20,
+      rep: 7,
+      rpe: 7,
+    });
+    expect(
+      value.db
+        .prepare(
+          "SELECT actualRep, rpe, restEndsAt, completedAt FROM set_log WHERE id = ?",
+        )
+        .get(set?.id ?? ""),
+    ).toEqual({ ...before, actualRep: 7, rpe: 7 });
+    expect(
+      (await getWorkoutDashboardForOwner(value.DB, "owner-a")).activeSession
+        ?.restEndsAt,
+    ).toBe(before.restEndsAt);
+  });
+
+  it("does not start REST after the final work set", async () => {
+    const value = fixture();
+    currentDb = value.db;
+    const started = await startWorkoutForOwner(value.DB, "owner-a", {
+      dayId: "day-1",
+      readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
+    });
+    const workout = (await getWorkoutDashboardForOwner(value.DB, "owner-a"))
+      .activeSession;
+    const finalSet = workout?.exercises[1]?.sets.find(
+      (set) => set.kind === "work",
+    );
+    expect(finalSet).toBeDefined();
+    await recordSetForOwner(value.DB, "owner-a", {
+      sessionId: started.sessionId,
+      setId: finalSet?.id ?? "",
+      action: "complete",
+      rpe: 8,
+    });
+    expect(
+      value.db
+        .prepare("SELECT restEndsAt FROM set_log WHERE id = ?")
+        .get(finalSet?.id ?? ""),
+    ).toEqual({ restEndsAt: null });
+    expect(
+      value.db
+        .prepare("SELECT restEndsAt FROM workout_session WHERE id = ?")
+        .get(started.sessionId),
+    ).toEqual({ restEndsAt: null });
   });
 
   it("snapshots M5 recommendations and excludes warmups from history", async () => {

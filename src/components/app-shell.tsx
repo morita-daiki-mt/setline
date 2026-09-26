@@ -4,6 +4,7 @@ import {
   IconChartLine,
   IconCheck,
   IconHistory,
+  IconMenu2,
   IconRefresh,
   IconSettings,
   IconWifiOff,
@@ -43,6 +44,9 @@ const navigation: NavigationItem[] = [
 ];
 
 export function AppShell({ children }: { children: ReactNode }) {
+  const pathname = useRouterState({
+    select: (state) => state.location.pathname,
+  });
   return (
     <div className="min-h-dvh md:grid md:grid-cols-[15rem_1fr]">
       <aside className="hidden border-r border-[var(--border)] bg-[var(--surface-1)] p-5 md:flex md:flex-col">
@@ -51,15 +55,26 @@ export function AppShell({ children }: { children: ReactNode }) {
       </aside>
 
       <div className="min-w-0">
-        <header className="flex h-16 items-center border-b border-[var(--border)] px-4 md:hidden">
+        <header className="relative flex h-16 items-center justify-center px-4 md:hidden">
+          <details key={pathname} className="absolute left-4 top-3 z-20">
+            <summary
+              className="grid size-10 cursor-pointer list-none place-items-center"
+              aria-label="メニュー"
+            >
+              <IconMenu2 aria-hidden="true" size={24} stroke={1.75} />
+            </summary>
+            <Navigation className="absolute left-0 top-12 flex w-48 flex-col rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-2 shadow-xl" />
+          </details>
           <Brand />
         </header>
         <SyncStatus />
         <LeaseStatus />
-        <main className="px-4 py-6 pb-28 md:px-8 md:py-10">{children}</main>
+        <main className="px-4 py-6 pb-28 has-[.sp-workout-screen]:pb-8 md:px-8 md:py-10">
+          {children}
+        </main>
       </div>
 
-      <Navigation className="fixed inset-x-0 bottom-0 z-10 grid grid-cols-4 border-t border-[var(--border)] bg-[color-mix(in_oklch,var(--surface-1)_94%,transparent)] px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur md:hidden" />
+      <Navigation className="sp-bottom-nav fixed inset-x-0 bottom-0 z-10 grid grid-cols-4 border-t border-[var(--border)] bg-[color-mix(in_oklch,var(--surface-1)_94%,transparent)] px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur md:hidden" />
       <PwaUpdatePrompt />
     </div>
   );

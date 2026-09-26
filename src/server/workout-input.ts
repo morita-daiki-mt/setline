@@ -18,7 +18,14 @@ export const startWorkoutInputSchema = z.object({
     .object({
       bodyWeightKg: z.number().min(0).max(1000).nullable().default(null),
       sleep: z.number().int().min(1).max(5).nullable().default(null),
-      fatigue: z.number().int().min(1).max(5).nullable().default(null),
+      sleepHours: z
+        .number()
+        .min(0)
+        .max(24)
+        .multipleOf(0.5)
+        .nullable()
+        .optional(),
+      fatigue: z.number().int().min(1).max(10).nullable().default(null),
     })
     .default({ bodyWeightKg: null, sleep: null, fatigue: null }),
 });
@@ -27,7 +34,7 @@ export const recordSetInputSchema = z.object({
   sessionId: z.string().trim().min(1),
   setId: z.string().trim().min(1),
   expectedRevision: z.number().int().nonnegative().optional(),
-  action: z.enum(["complete", "skip", "undo"]),
+  action: z.enum(["complete", "skip", "undo", "edit"]),
   weightKg: nullableWeight,
   rep: nullableRep,
   leftRep: nullableRep,

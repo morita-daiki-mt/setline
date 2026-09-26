@@ -93,7 +93,14 @@ export const updateHistoryInputSchema = z
       .object({
         bodyWeightKg: z.number().min(0).max(1000).nullable().optional(),
         sleep: z.number().int().min(1).max(5).nullable().optional(),
-        fatigue: z.number().int().min(1).max(5).nullable().optional(),
+        sleepHours: z
+          .number()
+          .min(0)
+          .max(24)
+          .multipleOf(0.5)
+          .nullable()
+          .optional(),
+        fatigue: z.number().int().min(1).max(10).nullable().optional(),
       })
       .strict()
       .nullable()

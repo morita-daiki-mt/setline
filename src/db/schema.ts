@@ -323,6 +323,7 @@ export const sessionReadiness = sqliteTable("session_readiness", {
     .references(() => workoutSession.id, { onDelete: "cascade" }),
   bodyWeightGrams: integer(),
   sleep: integer(),
+  sleepHours: real(),
   fatigue: integer(),
 });
 

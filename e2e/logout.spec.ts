@@ -33,6 +33,18 @@ async function storedCounts(page: Page) {
   );
 }
 
+function todayHeading(page: Page, mobile: boolean) {
+  return page.getByRole("heading", {
+    name: mobile ? "今日のトレーニング" : "Week 1 のトレーニング",
+  });
+}
+
+async function openSettings(page: Page, mobile: boolean) {
+  if (mobile) await page.locator("header summary").click();
+  await page.getByRole("link", { name: "設定" }).first().click();
+  await page.waitForLoadState("networkidle");
+}
+
 test("signs out, clears device data, and locks other tabs and offline restoration", async ({
   context,
   page,
@@ -47,9 +59,9 @@ test("signs out, clears device data, and locks other tabs and offline restoratio
   const other = await context.newPage();
   await other.goto("/");
   await expect(
-    other.getByRole("heading", { name: "Week 1 のトレーニング" }),
+    todayHeading(other, testInfo.project.name === "mobile"),
   ).toBeVisible();
-  await page.getByRole("link", { name: "設定" }).first().click();
+  await openSettings(page, testInfo.project.name === "mobile");
   page.once("dialog", (dialog) => dialog.accept());
   await page
     .getByRole("button", { name: "ログアウトして端末データを消去" })
@@ -75,7 +87,7 @@ test("signs out, clears device data, and locks other tabs and offline restoratio
   await context.setOffline(true);
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await expect(
-    page.getByRole("heading", { name: "Week 1 のトレーニング" }),
+    todayHeading(page, testInfo.project.name === "mobile"),
   ).toHaveCount(0);
   expect(await storedCounts(page)).toEqual({
     bootstrap: 0,
@@ -97,7 +109,11 @@ test("preserves pending records on cancel and only discards them after confirmat
     if (route.request().method() === "POST") await route.abort();
     else await route.continue();
   });
-  await page.getByRole("button", { name: "トレーニングを開始" }).click();
+  await page
+    .getByRole("button", {
+      name: testInfo.project.name === "mobile" ? /START/ : "トレーニングを開始",
+    })
+    .click();
   await expect(
     page.getByText("同期に失敗しました。通信を確認して再試行してください。"),
   ).toBeVisible();
@@ -128,7 +144,7 @@ test("preserves pending records on cancel and only discards them after confirmat
         };
       }),
   );
-  await page.getByRole("link", { name: "設定" }).first().click();
+  await openSettings(page, testInfo.project.name === "mobile");
   const before = await storedCounts(page);
   page.once("dialog", async (dialog) => {
     expect(dialog.message()).toContain("未同期1件、競合1件");
@@ -166,9 +182,9 @@ test("asks again when another tab adds a pending record during confirmation", as
   const other = await context.newPage();
   await other.goto("/");
   await expect(
-    other.getByRole("heading", { name: "Week 1 のトレーニング" }),
+    todayHeading(other, testInfo.project.name === "mobile"),
   ).toBeVisible();
-  await page.getByRole("link", { name: "設定" }).first().click();
+  await openSettings(page, testInfo.project.name === "mobile");
   let dialogs = 0;
   const onDialog = async (dialog: Dialog) => {
     dialogs++;
@@ -263,7 +279,7 @@ test("retains device data when offline or when sign-out fails", async ({
   await useWorkoutFixture(context, testInfo);
   await page.goto("/");
   await page.waitForLoadState("networkidle");
-  await page.getByRole("link", { name: "設定" }).first().click();
+  await openSettings(page, testInfo.project.name === "mobile");
   const before = await storedCounts(page);
   const logout = page.getByRole("button", {
     name: "ログアウトして端末データを消去",
@@ -305,7 +321,7 @@ test("keeps offline access locked when cleanup fails and allows retry", async ({
   await useWorkoutFixture(context, testInfo);
   await page.goto("/");
   await page.waitForLoadState("networkidle");
-  await page.getByRole("link", { name: "設定" }).first().click();
+  await openSettings(page, testInfo.project.name === "mobile");
   await page.evaluate(() => {
     const clear = IDBObjectStore.prototype.clear;
     IDBObjectStore.prototype.clear = () => {

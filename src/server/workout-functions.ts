@@ -841,13 +841,14 @@ export async function startWorkoutForOwner(
   if (
     readiness.bodyWeightKg !== null ||
     readiness.sleep !== null ||
+    readiness.sleepHours != null ||
     readiness.fatigue !== null
   ) {
     statements.push(
       db
         .prepare(
           `INSERT INTO session_readiness
-           (sessionId, bodyWeightGrams, sleep, fatigue) VALUES (?, ?, ?, ?)`,
+           (sessionId, bodyWeightGrams, sleep, sleepHours, fatigue) VALUES (?, ?, ?, ?, ?)`,
         )
         .bind(
           sessionId,
@@ -855,6 +856,7 @@ export async function startWorkoutForOwner(
             ? null
             : kgToGrams(readiness.bodyWeightKg),
           readiness.sleep,
+          readiness.sleepHours ?? null,
           readiness.fatigue,
         ),
     );
@@ -969,12 +971,19 @@ export async function recordSetForOwner(
       sessionRevision: number;
       exerciseSnapshot: string;
       recommendationSnapshot: string;
+      hasNextPending: number;
     }
   >(
     db,
     `SELECT sl.*, se.sessionId, ws.status AS sessionStatus,
             ws.revision AS sessionRevision,
-            se.exerciseSnapshot, se.recommendationSnapshot
+            se.exerciseSnapshot, se.recommendationSnapshot,
+            EXISTS (
+              SELECT 1 FROM set_log next
+              WHERE next.sessionExerciseId = sl.sessionExerciseId
+                AND next.kind = 'work' AND next.orderIndex > sl.orderIndex
+                AND next.status = 'pending'
+            ) AS hasNextPending
      FROM set_log sl
      JOIN session_exercise se ON se.id = sl.sessionExerciseId
      JOIN workout_session ws ON ws.id = se.sessionId
@@ -1054,7 +1063,9 @@ export async function recordSetForOwner(
     return { restEndsAt: null };
   }
 
-  if (row.status !== "pending") conflict("The set is already recorded");
+  if (row.status !== (data.action === "edit" ? "completed" : "pending")) {
+    conflict("The set status has changed");
+  }
   if (data.action === "skip") {
     if (!data.skipReason) badRequest("A skip reason is required");
     if (data.skipReason === "other" && !data.skipNote) {
@@ -1110,7 +1121,9 @@ export async function recordSetForOwner(
   );
   const weightGrams =
     data.weightKg === null || data.weightKg === undefined
-      ? row.recommendedWeightGrams
+      ? data.action === "edit"
+        ? row.actualWeightGrams
+        : row.recommendedWeightGrams
       : kgToGrams(data.weightKg);
   if (
     weightGrams === null ||
@@ -1127,13 +1140,16 @@ export async function recordSetForOwner(
   const recommendation = parseSnapshot<RecommendationSnapshot>(
     row.recommendationSnapshot,
   );
-  const rep = data.rep ?? row.recommendedRep;
+  const rep =
+    data.rep ?? (data.action === "edit" ? row.actualRep : row.recommendedRep);
   const leftRep =
     data.leftRep ??
+    (data.action === "edit" ? row.leftRep : null) ??
     (row.kind === "work" ? recommendation.leftReps?.[row.orderIndex] : null) ??
     row.recommendedRep;
   const rightRep =
     data.rightRep ??
+    (data.action === "edit" ? row.rightRep : null) ??
     (row.kind === "work" ? recommendation.rightReps?.[row.orderIndex] : null) ??
     row.recommendedRep;
   if (
@@ -1147,10 +1163,13 @@ export async function recordSetForOwner(
     badRequest("REP must be a non-negative integer");
   }
   const restEndsAt =
-    row.kind === "work" && row.restSeconds > 0
-      ? now + row.restSeconds * 1000
-      : null;
-  const sessionRestUpdate = row.kind === "work" ? "restEndsAt = ?," : "";
+    data.action === "edit"
+      ? row.restEndsAt
+      : row.kind === "work" && row.restSeconds > 0 && row.hasNextPending
+        ? now + row.restSeconds * 1000
+        : null;
+  const sessionRestUpdate =
+    row.kind === "work" && data.action !== "edit" ? "restEndsAt = ?," : "";
   const operationId = sync?.operationId ?? crypto.randomUUID();
   const results = await commitWorkoutBatch(db, sync, [
     db
@@ -1161,24 +1180,25 @@ export async function recordSetForOwner(
            AND revision = ? AND EXISTS (
              SELECT 1 FROM set_log sl
              JOIN session_exercise se ON se.id = sl.sessionExerciseId
-             WHERE sl.id = ? AND sl.status = 'pending'
+           WHERE sl.id = ? AND sl.status = ?
                AND se.sessionId = workout_session.id
            )`,
       )
       .bind(
-        ...(row.kind === "work" ? [restEndsAt] : []),
+        ...(row.kind === "work" && data.action !== "edit" ? [restEndsAt] : []),
         operationId,
         row.sessionId,
         ownerId,
         row.sessionRevision,
         row.id,
+        data.action === "edit" ? "completed" : "pending",
       ),
     db
       .prepare(
         `UPDATE set_log SET status = 'completed', actualWeightGrams = ?,
          actualRep = ?, leftRep = ?, rightRep = ?, rpe = ?, restEndsAt = ?,
          completedAt = ?, skipReason = NULL, skipNote = NULL, operationId = ?
-         WHERE id = ? AND status = 'pending' AND EXISTS (
+         WHERE id = ? AND status = ? AND EXISTS (
            SELECT 1 FROM workout_session
            WHERE id = ? AND operationId = ?
          )`,
@@ -1190,9 +1210,10 @@ export async function recordSetForOwner(
         unilateral ? rightRep : null,
         row.kind === "work" ? data.rpe : null,
         restEndsAt,
-        now,
+        data.action === "edit" ? row.completedAt : now,
         operationId,
         row.id,
+        data.action === "edit" ? "completed" : "pending",
         row.sessionId,
         operationId,
       ),
@@ -1842,10 +1863,11 @@ export async function updateHistoryForOwner(
       const current = await first<{
         bodyWeightGrams: number | null;
         sleep: number | null;
+        sleepHours: number | null;
         fatigue: number | null;
       }>(
         db,
-        "SELECT bodyWeightGrams, sleep, fatigue FROM session_readiness WHERE sessionId = ?",
+        "SELECT bodyWeightGrams, sleep, sleepHours, fatigue FROM session_readiness WHERE sessionId = ?",
         session.id,
       );
       const bodyWeightGrams =
@@ -1862,24 +1884,30 @@ export async function updateHistoryForOwner(
         data.readiness.fatigue === undefined
           ? (current?.fatigue ?? null)
           : data.readiness.fatigue;
+      const sleepHours =
+        data.readiness.sleepHours === undefined
+          ? (current?.sleepHours ?? null)
+          : data.readiness.sleepHours;
       statements.push(
         db
           .prepare(
             `INSERT INTO session_readiness
-             (sessionId, bodyWeightGrams, sleep, fatigue)
-             SELECT ?, ?, ?, ? WHERE EXISTS (
+             (sessionId, bodyWeightGrams, sleep, sleepHours, fatigue)
+             SELECT ?, ?, ?, ?, ? WHERE EXISTS (
                SELECT 1 FROM workout_session
                WHERE id = ? AND ownerId = ? AND operationId = ?
              )
              ON CONFLICT(sessionId) DO UPDATE SET
                bodyWeightGrams = excluded.bodyWeightGrams,
                sleep = excluded.sleep,
+               sleepHours = excluded.sleepHours,
                fatigue = excluded.fatigue`,
           )
           .bind(
             session.id,
             bodyWeightGrams,
             sleep,
+            sleepHours,
             fatigue,
             session.id,
             ownerId,
@@ -1942,10 +1970,11 @@ export async function updateHistoryForOwner(
   const readiness = await first<{
     bodyWeightGrams: number | null;
     sleep: number | null;
+    sleepHours: number | null;
     fatigue: number | null;
   }>(
     db,
-    "SELECT bodyWeightGrams, sleep, fatigue FROM session_readiness WHERE sessionId = ?",
+    "SELECT bodyWeightGrams, sleep, sleepHours, fatigue FROM session_readiness WHERE sessionId = ?",
     session.id,
   );
   return { ...workout, readiness };
