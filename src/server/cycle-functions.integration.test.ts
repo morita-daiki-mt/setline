@@ -155,7 +155,8 @@ describe("cycle core on a migrated D1 adapter", () => {
       day2?.slots.map((slot) => slot.name),
     );
 
-    const result = await confirmCycleForOwner(value.DB, "owner-c", {
+    queryCount = 0;
+    const result = await confirmCycleForOwner(countedDb, "owner-c", {
       clientMutationId: "starter-cycle",
       programId: first.id,
       startDate: "2026-09-26",
@@ -168,6 +169,7 @@ describe("cycle core on a migrated D1 adapter", () => {
           target: { weightKg: 0, rep: 5, targetRpe: 8 },
         })),
     });
+    expect(queryCount).toBeLessThan(20);
     expect(
       value.db
         .prepare(
@@ -175,6 +177,48 @@ describe("cycle core on a migrated D1 adapter", () => {
         )
         .get(result.cycleId),
     ).toEqual({ count: 16 });
+
+    value.db.exec(`
+      INSERT INTO exercise_slot
+        (id, dayId, orderIndex, name, setCount, repMin, repMax,
+         targetRpe, restMinSeconds, restMaxSeconds, ruleId)
+      VALUES
+        ('extra-1', 'starter:owner-c:day:0', 4, '追加1', 3, 5, 8, 8, 120, 180, NULL),
+        ('extra-2', 'starter:owner-c:day:0', 5, '追加2', 3, 5, 8, 8, 120, 180, NULL),
+        ('extra-3', 'starter:owner-c:day:0', 6, '追加3', 3, 5, 8, 8, 120, 180, NULL);
+      INSERT INTO slot_option (id, slotId, exerciseId, orderIndex)
+      SELECT 'extra-option-' || es.id, es.id,
+             (SELECT exerciseId FROM slot_option
+              WHERE slotId = 'starter:owner-c:slot:0:0' AND orderIndex = 0), 0
+      FROM exercise_slot es WHERE es.id IN ('extra-1', 'extra-2', 'extra-3');
+    `);
+    const fullDraft = await makeCycleDraft(value.DB, "owner-c");
+    queryCount = 0;
+    const fullCycle = await confirmCycleForOwner(countedDb, "owner-c", {
+      clientMutationId: "full-starter-cycle",
+      programId: first.id,
+      startDate: "2026-09-27",
+      selections: (
+        fullDraft.program?.days.flatMap((day) => day.slots) ?? []
+      ).map((slot) => ({
+        slotId: slot.id,
+        exerciseId: slot.options[0]?.id ?? "",
+        target: { weightKg: 0, rep: 5, targetRpe: 8 },
+      })),
+    });
+    expect(queryCount).toBeLessThan(20);
+    expect(
+      value.db
+        .prepare(
+          "SELECT COUNT(*) AS count FROM cycle_slot_selection WHERE cycleId = ?",
+        )
+        .get(fullCycle.cycleId),
+    ).toEqual({ count: 20 });
+    expect(
+      value.db
+        .prepare("SELECT COUNT(*) AS count FROM cycle_target WHERE cycleId = ?")
+        .get(fullCycle.cycleId),
+    ).toEqual({ count: 20 });
   });
 
   it("removes one DAY slot while keeping another available to start", async () => {

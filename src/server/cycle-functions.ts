@@ -55,6 +55,7 @@ type DayRow = {
 
 type SlotRow = {
   id: string;
+  dayId: string;
   orderIndex: number;
   name: string;
   setCount: number;
@@ -74,6 +75,7 @@ type SlotRow = {
 
 type OptionRow = {
   id: string;
+  slotId: string;
   orderIndex: number;
   exerciseId: string;
   exerciseName: string;
@@ -298,11 +300,9 @@ async function readProgram(
     programId,
     ownerId,
   );
-  const loadedDays = [];
-  for (const day of days) {
-    const slots = await all<SlotRow>(
-      db,
-      `SELECT ps.id, ps.orderIndex, ps.name, ps.setCount,
+  const slots = await all<SlotRow>(
+    db,
+    `SELECT ps.id, ps.dayId, ps.orderIndex, ps.name, ps.setCount,
               ps.repMin, ps.repMax, ps.targetRpe,
               ps.restMinSeconds, ps.restMaxSeconds, ps.ruleId,
               ir.name AS ruleName, ir.weekStart AS ruleWeekStart,
@@ -314,16 +314,15 @@ async function readProgram(
        JOIN program p ON p.id = pd.programId
        LEFT JOIN intensity_rule ir
          ON ir.id = ps.ruleId AND ir.ownerId = p.ownerId
-       WHERE ps.dayId = ? AND p.ownerId = ?
-       ORDER BY ps.orderIndex`,
-      day.id,
-      ownerId,
-    );
-    const loadedSlots = [];
-    for (const slot of slots) {
-      const options = await all<OptionRow>(
-        db,
-        `SELECT so.id, so.orderIndex, e.id AS exerciseId, e.name AS exerciseName,
+       WHERE pd.programId = ? AND p.ownerId = ?
+       ORDER BY pd.orderIndex, ps.orderIndex`,
+    programId,
+    ownerId,
+  );
+  const options = await all<OptionRow>(
+    db,
+    `SELECT so.id, so.slotId, so.orderIndex,
+                e.id AS exerciseId, e.name AS exerciseName,
                 e.weightMode, e.unit, e.minIncrementGrams,
                 e.note, e.referenceUrl
          FROM slot_option so
@@ -331,58 +330,63 @@ async function readProgram(
          JOIN program_day pd ON pd.id = ps.dayId
          JOIN program p ON p.id = pd.programId
          JOIN exercise e ON e.id = so.exerciseId AND e.ownerId = p.ownerId
-         WHERE so.slotId = ? AND p.ownerId = ?
-         ORDER BY so.orderIndex`,
-        slot.id,
-        ownerId,
-      );
-      loadedSlots.push({
-        ...slotSnapshot(slot),
-        dayId: day.id,
-        dayName: day.name,
-        dayOrderIndex: day.orderIndex,
-        ruleId: slot.ruleId,
-        rule:
-          slot.ruleId &&
-          slot.ruleName &&
-          slot.ruleWeekStart !== null &&
-          slot.ruleWeekEnd !== null &&
-          slot.ruleInputKind &&
-          slot.ruleExcludeFromProgression !== null &&
-          slot.ruleDefinition !== null
-            ? {
-                id: slot.ruleId,
-                name: slot.ruleName,
-                weekStart: slot.ruleWeekStart,
-                weekEnd: slot.ruleWeekEnd,
-                inputKind: slot.ruleInputKind,
-                excludeFromProgression: Boolean(
-                  slot.ruleExcludeFromProgression,
-                ),
-                definition: slot.ruleDefinition,
-              }
-            : null,
-        options: options.map((option) =>
-          exerciseSnapshot({
-            id: option.exerciseId,
-            name: option.exerciseName,
-            weightMode: option.weightMode,
-            unit: option.unit,
-            minIncrementGrams: option.minIncrementGrams,
-            note: option.note,
-            referenceUrl: option.referenceUrl,
-          }),
-        ),
-      });
-    }
-    loadedDays.push({
-      id: day.id,
-      orderIndex: day.orderIndex,
-      name: day.name,
-      slots: loadedSlots,
-    });
+         WHERE pd.programId = ? AND p.ownerId = ?
+         ORDER BY pd.orderIndex, ps.orderIndex, so.orderIndex`,
+    programId,
+    ownerId,
+  );
+  const optionsBySlot = new Map<string, ExerciseSnapshot[]>();
+  for (const option of options) {
+    const current = optionsBySlot.get(option.slotId) ?? [];
+    current.push(
+      exerciseSnapshot({
+        id: option.exerciseId,
+        name: option.exerciseName,
+        weightMode: option.weightMode,
+        unit: option.unit,
+        minIncrementGrams: option.minIncrementGrams,
+        note: option.note,
+        referenceUrl: option.referenceUrl,
+      }),
+    );
+    optionsBySlot.set(option.slotId, current);
   }
-  return { ...program, days: loadedDays };
+  return {
+    ...program,
+    days: days.map((day) => ({
+      ...day,
+      slots: slots
+        .filter((slot) => slot.dayId === day.id)
+        .map((slot) => ({
+          ...slotSnapshot(slot),
+          dayId: day.id,
+          dayName: day.name,
+          dayOrderIndex: day.orderIndex,
+          ruleId: slot.ruleId,
+          rule:
+            slot.ruleId &&
+            slot.ruleName &&
+            slot.ruleWeekStart !== null &&
+            slot.ruleWeekEnd !== null &&
+            slot.ruleInputKind &&
+            slot.ruleExcludeFromProgression !== null &&
+            slot.ruleDefinition !== null
+              ? {
+                  id: slot.ruleId,
+                  name: slot.ruleName,
+                  weekStart: slot.ruleWeekStart,
+                  weekEnd: slot.ruleWeekEnd,
+                  inputKind: slot.ruleInputKind,
+                  excludeFromProgression: Boolean(
+                    slot.ruleExcludeFromProgression,
+                  ),
+                  definition: slot.ruleDefinition,
+                }
+              : null,
+          options: optionsBySlot.get(slot.id) ?? [],
+        })),
+    })),
+  };
 }
 
 async function latestCycle(db: D1Database, ownerId: string) {
@@ -1115,6 +1119,11 @@ export async function confirmCycleForOwner(
     ),
   );
 
+  const selectionRows: Array<[string, string, string, string]> = [];
+  const targetRows: Array<
+    [string, string, number, number, number | null, string]
+  > = [];
+
   for (const day of loadedProgram.days) {
     for (const slot of day.slots) {
       if (removed.has(slot.id)) continue;
@@ -1151,38 +1160,44 @@ export async function confirmCycleForOwner(
         },
       };
       const targetSnapshot = createTargetSnapshot(selectionSnapshot, target);
-      statements.push(
-        DB.prepare(
-          `INSERT INTO cycle_slot_selection
-           (id, cycleId, slotId, exerciseId, snapshot, createdAt)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-        ).bind(
-          crypto.randomUUID(),
-          cycleId,
-          slot.id,
-          exercise.id,
-          JSON.stringify(selectionSnapshot),
-          now,
-        ),
-      );
-      statements.push(
-        DB.prepare(
-          `INSERT INTO cycle_target
-           (id, cycleId, slotId, week, weightGrams, rep, targetRpe,
-            approved, snapshot, createdAt)
-           VALUES (?, ?, ?, 1, ?, ?, ?, 1, ?, ?)`,
-        ).bind(
-          crypto.randomUUID(),
-          cycleId,
-          slot.id,
-          target.weightGrams,
-          target.rep,
-          target.targetRpe,
-          targetSnapshot,
-          now,
-        ),
-      );
+      selectionRows.push([
+        crypto.randomUUID(),
+        slot.id,
+        exercise.id,
+        JSON.stringify(selectionSnapshot),
+      ]);
+      targetRows.push([
+        crypto.randomUUID(),
+        slot.id,
+        target.weightGrams,
+        target.rep,
+        target.targetRpe,
+        targetSnapshot,
+      ]);
     }
+  }
+  statements.push(
+    DB.prepare(
+      `WITH selections(id, slotId, exerciseId, snapshot) AS
+       (VALUES ${selectionRows.map(() => "(?, ?, ?, ?)").join(", ")})
+       INSERT INTO cycle_slot_selection
+       (id, cycleId, slotId, exerciseId, snapshot, createdAt)
+       SELECT id, ?, slotId, exerciseId, snapshot, ? FROM selections`,
+    ).bind(...selectionRows.flat(), cycleId, now),
+  );
+  for (let offset = 0; offset < targetRows.length; offset += 15) {
+    const rows = targetRows.slice(offset, offset + 15);
+    statements.push(
+      DB.prepare(
+        `WITH targets(id, slotId, weightGrams, rep, targetRpe, snapshot) AS
+         (VALUES ${rows.map(() => "(?, ?, ?, ?, ?, ?)").join(", ")})
+         INSERT INTO cycle_target
+         (id, cycleId, slotId, week, weightGrams, rep, targetRpe,
+          approved, snapshot, createdAt)
+         SELECT id, ?, slotId, 1, weightGrams, rep, targetRpe,
+                1, snapshot, ? FROM targets`,
+      ).bind(...rows.flat(), cycleId, now),
+    );
   }
   try {
     await DB.batch(statements);
