@@ -186,14 +186,7 @@ function Today() {
     return (
       <>
         {workout}
-        <div className="hidden md:block">
-          <InitialSetup
-            exercises={draft.exercises}
-            hasPrograms={draft.programs.length > 0}
-            onChanged={() => router.invalidate()}
-          />
-        </div>
-        <MobileStarterSetup />
+        <StarterSetup />
       </>
     );
   }
@@ -216,27 +209,21 @@ function Today() {
   );
 }
 
-function MobileStarterSetup() {
+function StarterSetup() {
   const router = useRouter();
   const [error, setError] = useState(false);
 
   useEffect(() => {
-    const media = window.matchMedia("(max-width: 767px)");
-    let started = false;
-    const prepare = () => {
-      if (!media.matches || started) return;
-      started = true;
-      void ensureStarterProgram()
-        .then(() => router.invalidate())
-        .catch(() => setError(true));
-    };
-    prepare();
-    media.addEventListener("change", prepare);
-    return () => media.removeEventListener("change", prepare);
+    void ensureStarterProgram()
+      .then(() => router.invalidate())
+      .catch(() => setError(true));
   }, [router]);
 
   return (
-    <section className="sp-cycle-menu md:hidden" aria-live="polite">
+    <section
+      className="sp-cycle-menu mx-auto w-full max-w-4xl"
+      aria-live="polite"
+    >
       <h1 className="text-2xl font-semibold">DAY 1 のメニュー</h1>
       <p className="mt-4 text-sm text-[var(--muted)]">
         {error ? "メニューを準備できませんでした。" : "メニューを準備中…"}
@@ -250,37 +237,6 @@ function MobileStarterSetup() {
           再試行
         </button>
       ) : null}
-    </section>
-  );
-}
-
-function InitialSetup({
-  exercises,
-  hasPrograms,
-  onChanged,
-}: {
-  exercises: Exercise[];
-  hasPrograms: boolean;
-  onChanged: () => void;
-}) {
-  return (
-    <section className="mx-auto flex w-full max-w-3xl flex-col gap-6">
-      <header>
-        <p className="text-sm text-[var(--muted)]">初回セットアップ</p>
-        <h1 className="mt-1 text-3xl font-semibold tracking-tight">
-          サイクル設定
-        </h1>
-      </header>
-      <p className="text-sm leading-6 text-[var(--muted)]">
-        種目とプログラムを登録すると、各枠の種目とWeek 1目標を確定できます。
-      </p>
-      <ExerciseForm onSaved={onChanged} />
-      <ProgramForm
-        exercises={exercises}
-        disabled={exercises.length === 0}
-        hasPrograms={hasPrograms}
-        onSaved={onChanged}
-      />
     </section>
   );
 }
@@ -595,6 +551,8 @@ function CycleSetup({
   onProgramChange: (programId: string) => void;
 }) {
   const program = draft.program;
+  const initialStarterSetup =
+    program.id.startsWith("starter:") && !draft.previousCycleId;
   const router = useRouter();
   const slots = program.days.flatMap((day) => day.slots);
   const [selections, setSelections] = useState<Record<string, string>>(() =>
@@ -746,7 +704,9 @@ function CycleSetup({
 
   return (
     <section className="mx-auto flex w-full max-w-4xl flex-col gap-6">
-      <div className="sp-cycle-menu md:hidden">
+      <div
+        className={`sp-cycle-menu ${initialStarterSetup ? "" : "md:hidden"}`}
+      >
         <h1 className="text-2xl font-semibold">
           {mobileDay?.name ?? "DAY"} のメニュー
         </h1>
@@ -1029,7 +989,7 @@ function CycleSetup({
           </div>
         ) : null}
       </div>
-      <div className="hidden md:contents">
+      <div className={initialStarterSetup ? "hidden" : "hidden md:contents"}>
         <header>
           <p className="text-sm text-[var(--muted)]">
             {draft.previousCycleId ? "次のサイクル" : "初回セットアップ"}

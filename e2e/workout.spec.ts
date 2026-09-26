@@ -399,11 +399,10 @@ test("sets up a DAY menu on SP", async ({ context, page }, testInfo) => {
   ).toBeVisible();
 });
 
-test("starts with DAY defaults and edits DAY 2 on a blank SP account", async ({
+test("starts with DAY defaults and edits DAY 2 on a blank account", async ({
   context,
   page,
 }, testInfo) => {
-  test.skip(testInfo.project.name !== "mobile", "SP setup");
   test.setTimeout(60_000);
   await useWorkoutFixture(context, testInfo);
   execFileSync(
