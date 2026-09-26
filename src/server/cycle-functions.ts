@@ -612,6 +612,144 @@ export async function makeCycleDraft(
   };
 }
 
+const starterDays = [
+  [
+    ["腕立て伏せ", "膝つき腕立て伏せ"],
+    ["バックランジ", "サイドランジ"],
+    ["タオルロー", "チューブロー"],
+    ["プランク", "デッドバグ"],
+  ],
+  [
+    ["ステップアップ", "踏み台昇降"],
+    ["ヒップリフト", "片脚ヒップリフト"],
+    ["バードドッグ", "スーパーマン"],
+    ["サイドプランク", "サイドベント"],
+    ["リバースクランチ", "レッグレイズ"],
+  ],
+  [
+    ["パイクプッシュアップ", "壁腕立て伏せ"],
+    ["チューブロー", "タオルロー"],
+    ["サイドランジ", "バックランジ"],
+    ["デッドバグ", "プランク"],
+  ],
+  [
+    ["片脚ヒップリフト", "ヒップリフト"],
+    ["踏み台昇降", "ステップアップ"],
+    ["スーパーマン", "バードドッグ"],
+    ["レッグレイズ", "リバースクランチ"],
+  ],
+] as const;
+
+export async function ensureStarterProgramForOwner(
+  DB: D1Database,
+  ownerId: string,
+) {
+  const existing = await first<{ id: string }>(
+    DB,
+    "SELECT id FROM program WHERE ownerId = ? ORDER BY createdAt DESC, id DESC LIMIT 1",
+    ownerId,
+  );
+  if (existing) return existing;
+
+  const programId = `starter:${ownerId}`;
+  const now = Date.now();
+  const exerciseNames = [...new Set(starterDays.flat(2))];
+  const ownedExercises = await readExercises(DB, ownerId);
+  const exerciseIds = new Map(
+    ownedExercises.map((exercise) => [exercise.name, exercise.id]),
+  );
+  const newExercises: Array<[string, string]> = [];
+  exerciseNames.forEach((name, index) => {
+    if (exerciseIds.has(name)) return;
+    const id = `starter:${ownerId}:exercise:${index}`;
+    exerciseIds.set(name, id);
+    newExercises.push([id, name]);
+  });
+  const dayRows: Array<[string, number, string]> = [];
+  const slotRows: Array<[string, string, number, string]> = [];
+  const optionRows: Array<[string, string, string, number]> = [];
+  starterDays.forEach((slots, dayIndex) => {
+    const dayId = `starter:${ownerId}:day:${dayIndex}`;
+    dayRows.push([dayId, dayIndex, `DAY ${dayIndex + 1}`]);
+    slots.forEach((options, slotIndex) => {
+      const slotId = `starter:${ownerId}:slot:${dayIndex}:${slotIndex}`;
+      slotRows.push([slotId, dayId, slotIndex, options[0]]);
+      options.forEach((name, optionIndex) => {
+        optionRows.push([
+          `starter:${ownerId}:option:${dayIndex}:${slotIndex}:${optionIndex}`,
+          slotId,
+          exerciseIds.get(name) ?? "",
+          optionIndex,
+        ]);
+      });
+    });
+  });
+  const statements = [
+    DB.prepare(
+      `INSERT OR IGNORE INTO program
+       (id, ownerId, name, weeks, dayCount, status, createdAt, updatedAt)
+       SELECT ?, ?, 'スターターメニュー', 8, ?, 'active', ?, ?
+       WHERE NOT EXISTS (SELECT 1 FROM program WHERE ownerId = ?)`,
+    ).bind(programId, ownerId, starterDays.length, now, now, ownerId),
+  ];
+  if (newExercises.length) {
+    statements.push(
+      DB.prepare(
+        `WITH starter(id, name) AS (VALUES ${newExercises.map(() => "(?, ?)").join(", ")})
+         INSERT OR IGNORE INTO exercise
+         (id, ownerId, name, weightMode, unit, minIncrementGrams,
+          note, referenceUrl, createdAt, updatedAt)
+         SELECT id, ?, name, 'external', 'kg', 1250, NULL, NULL, ?, ? FROM starter
+         WHERE EXISTS (SELECT 1 FROM program WHERE id = ? AND ownerId = ?)`,
+      ).bind(...newExercises.flat(), ownerId, now, now, programId, ownerId),
+    );
+  }
+  statements.push(
+    DB.prepare(
+      `WITH starter(id, orderIndex, name) AS (VALUES ${dayRows.map(() => "(?, ?, ?)").join(", ")})
+       INSERT OR IGNORE INTO program_day (id, programId, orderIndex, name)
+       SELECT id, ?, orderIndex, name FROM starter
+       WHERE EXISTS (SELECT 1 FROM program WHERE id = ? AND ownerId = ?)`,
+    ).bind(...dayRows.flat(), programId, programId, ownerId),
+    DB.prepare(
+      `WITH starter(id, dayId, orderIndex, name) AS (VALUES ${slotRows.map(() => "(?, ?, ?, ?)").join(", ")})
+       INSERT OR IGNORE INTO exercise_slot
+           (id, dayId, orderIndex, name, setCount, repMin, repMax,
+            targetRpe, restMinSeconds, restMaxSeconds, ruleId)
+       SELECT id, dayId, orderIndex, name, 3, 5, 8, 8, 120, 180, NULL
+       FROM starter
+       WHERE EXISTS (SELECT 1 FROM program WHERE id = ? AND ownerId = ?)`,
+    ).bind(...slotRows.flat(), programId, ownerId),
+  );
+  for (let offset = 0; offset < optionRows.length; offset += 20) {
+    const rows = optionRows.slice(offset, offset + 20);
+    statements.push(
+      DB.prepare(
+        `WITH starter(id, slotId, exerciseId, orderIndex) AS (VALUES ${rows.map(() => "(?, ?, ?, ?)").join(", ")})
+         INSERT OR IGNORE INTO slot_option
+             (id, slotId, exerciseId, orderIndex)
+         SELECT id, slotId, exerciseId, orderIndex FROM starter
+         WHERE EXISTS (SELECT 1 FROM program WHERE id = ? AND ownerId = ?)`,
+      ).bind(...rows.flat(), programId, ownerId),
+    );
+  }
+  await DB.batch(statements);
+  const program = await first<{ id: string }>(
+    DB,
+    "SELECT id FROM program WHERE ownerId = ? ORDER BY createdAt DESC, id DESC LIMIT 1",
+    ownerId,
+  );
+  if (!program) throw new Error("Starter program was not created");
+  return program;
+}
+
+export const ensureStarterProgram = createServerFn({ method: "POST" })
+  .middleware([ownerMiddleware])
+  .handler(async ({ context }) => {
+    const DB = await runtimeDb();
+    return ensureStarterProgramForOwner(DB, context.ownerId);
+  });
+
 export const createCycleDraft = createServerFn({ method: "GET" })
   .middleware([ownerMiddleware])
   .validator(createCycleDraftInputSchema)

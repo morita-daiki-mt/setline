@@ -374,24 +374,86 @@ test("sets up a DAY menu on SP", async ({ context, page }, testInfo) => {
   await expect(
     page.getByRole("heading", { name: "Day E2E のメニュー" }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "E2Eプレス" }).click();
+  await page.getByRole("button", { name: "E2Eプレス", exact: true }).click();
   await page.getByRole("spinbutton", { name: "重量 kg" }).fill("22");
   await page.getByRole("button", { name: "閉じる", exact: true }).click();
   await page.getByRole("button", { name: "＋ 種目を追加" }).click();
   const addExercise = page.getByRole("dialog", { name: "種目を追加" });
   await addExercise.getByRole("textbox", { name: "種目名" }).fill("新しい種目");
   await addExercise.getByRole("button", { name: "種目を追加" }).click();
-  await expect(page.getByRole("button", { name: "新しい種目" })).toBeVisible();
-  await page.getByRole("button", { name: "E2Eプレス" }).click();
+  await expect(
+    page.getByRole("button", { name: "新しい種目", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "E2Eプレス", exact: true }).click();
   await expect(page.getByRole("spinbutton", { name: "重量 kg" })).toHaveValue(
     "22",
   );
   await expect(page.getByRole("dialog", { name: "種目を変更" })).toBeVisible();
   await page
     .getByRole("dialog")
-    .getByRole("button", { name: "E2Eプレス" })
+    .getByRole("button", { name: "E2Eプレス", exact: true })
     .click();
   await page.getByRole("button", { name: "メニューを確定する" }).click();
+  await expect(
+    page.getByRole("heading", { name: "今日のトレーニング" }),
+  ).toBeVisible();
+});
+
+test("starts with DAY defaults and edits DAY 2 on a blank SP account", async ({
+  context,
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "mobile", "SP setup");
+  test.setTimeout(60_000);
+  await useWorkoutFixture(context, testInfo);
+  execFileSync(
+    "pnpm",
+    [
+      "exec",
+      "wrangler",
+      "d1",
+      "execute",
+      "setline",
+      "--local",
+      "--persist-to",
+      "/tmp/setline-e2e",
+      "--command",
+      `DELETE FROM cycle_target WHERE cycleId = 'e2e-cycle';
+       DELETE FROM cycle_slot_selection WHERE cycleId = 'e2e-cycle';
+       DELETE FROM cycle WHERE id = 'e2e-cycle';
+       DELETE FROM slot_option WHERE slotId = 'e2e-slot';
+       DELETE FROM exercise_slot WHERE dayId = 'e2e-day';
+       DELETE FROM program_day WHERE programId = 'e2e-program';
+       DELETE FROM program WHERE id = 'e2e-program';
+       DELETE FROM exercise WHERE ownerId = 'e2e-owner'`,
+    ],
+    { stdio: "ignore" },
+  );
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "DAY 1 のメニュー" }),
+  ).toBeVisible();
+  await page.getByRole("combobox", { name: "DAY" }).selectOption({
+    label: "DAY 2",
+  });
+  const menu = page.locator(".sp-cycle-menu");
+  await expect(menu.getByRole("button", { name: /を削除$/ })).toHaveCount(5);
+  await menu
+    .getByRole("button", { name: "バードドッグを削除" })
+    .click();
+  await expect(menu.getByRole("button", { name: /を削除$/ })).toHaveCount(4);
+  await menu.getByRole("button", { name: "＋ 種目を追加" }).click();
+  const addExercise = page.getByRole("dialog", { name: "種目を追加" });
+  await addExercise
+    .getByRole("textbox", { name: "種目名" })
+    .fill("ヒップスラスト");
+  await addExercise.getByRole("button", { name: "種目を追加" }).click();
+  await expect(menu.getByRole("button", { name: /を削除$/ })).toHaveCount(5);
+  await page.setViewportSize({ width: 320, height: 700 });
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(320);
+  await menu.getByRole("button", { name: "メニューを確定する" }).click();
   await expect(
     page.getByRole("heading", { name: "今日のトレーニング" }),
   ).toBeVisible();
@@ -438,17 +500,24 @@ test("removes and restores a DAY menu exercise on SP", async ({
   );
   await page.goto("/");
   await page.waitForLoadState("networkidle");
-  await page.getByRole("button", { name: "E2Eロウ" }).click();
-  await page.getByRole("button", { name: "種目を削除" }).click();
-  await expect(page.getByRole("button", { name: "E2Eロウ" })).toHaveCount(0);
+  await page.getByRole("button", { name: "E2Eロウ", exact: true }).click();
+  await page.getByRole("button", { name: "種目を削除", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "E2Eロウ", exact: true }),
+  ).toHaveCount(0);
   await page.getByRole("combobox", { name: "DAY" }).selectOption("e2e-day-2");
-  await page.getByRole("button", { name: "E2Eプレス" }).first().click();
-  await expect(page.getByRole("button", { name: "種目を削除" })).toBeEnabled();
-  await page.getByRole("button", { name: "種目を削除" }).click();
+  await page
+    .getByRole("button", { name: "E2Eプレス", exact: true })
+    .first()
+    .click();
+  await expect(
+    page.getByRole("button", { name: "種目を削除", exact: true }),
+  ).toBeEnabled();
+  await page.getByRole("button", { name: "種目を削除", exact: true }).click();
   await page.getByRole("combobox", { name: "DAY" }).selectOption("e2e-day");
   await page.getByRole("button", { name: /サブを戻す/ }).click();
-  await page.getByRole("button", { name: "E2Eロウ" }).click();
-  await page.getByRole("button", { name: "種目を削除" }).click();
+  await page.getByRole("button", { name: "E2Eロウ", exact: true }).click();
+  await page.getByRole("button", { name: "種目を削除", exact: true }).click();
   await page.getByRole("button", { name: "メニューを確定する" }).click();
   await page.getByRole("button", { name: /START/ }).click();
   await expect(

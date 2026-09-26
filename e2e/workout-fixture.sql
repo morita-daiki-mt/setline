@@ -1,11 +1,17 @@
 PRAGMA foreign_keys = ON;
 DELETE FROM workout_session WHERE ownerId = 'e2e-owner';
-DELETE FROM cycle_target WHERE cycleId = 'e2e-cycle';
-DELETE FROM cycle_slot_selection WHERE cycleId = 'e2e-cycle';
+DELETE FROM cycle_target WHERE cycleId IN (SELECT id FROM cycle WHERE ownerId = 'e2e-owner');
+DELETE FROM cycle_slot_selection WHERE cycleId IN (SELECT id FROM cycle WHERE ownerId = 'e2e-owner');
 DELETE FROM cycle WHERE ownerId = 'e2e-owner';
-DELETE FROM slot_option WHERE slotId = 'e2e-slot';
-DELETE FROM exercise_slot WHERE dayId = 'e2e-day';
-DELETE FROM program_day WHERE programId = 'e2e-program';
+DELETE FROM slot_option WHERE slotId IN (
+  SELECT es.id FROM exercise_slot es JOIN program_day pd ON pd.id = es.dayId
+  JOIN program p ON p.id = pd.programId WHERE p.ownerId = 'e2e-owner'
+);
+DELETE FROM exercise_slot WHERE dayId IN (
+  SELECT pd.id FROM program_day pd JOIN program p ON p.id = pd.programId
+  WHERE p.ownerId = 'e2e-owner'
+);
+DELETE FROM program_day WHERE programId IN (SELECT id FROM program WHERE ownerId = 'e2e-owner');
 DELETE FROM program WHERE ownerId = 'e2e-owner';
 DELETE FROM exercise WHERE ownerId = 'e2e-owner';
 DELETE FROM session WHERE userId = 'e2e-owner';

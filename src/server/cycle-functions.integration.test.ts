@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   confirmCycleForOwner,
   ensureOwnedExercises,
+  ensureStarterProgramForOwner,
   makeCycleDraft,
 } from "./cycle-functions";
 import type { ConfirmCycleInput } from "./cycle-input";
@@ -122,6 +123,60 @@ afterEach(() => {
 });
 
 describe("cycle core on a migrated D1 adapter", () => {
+  it("starts a blank owner with editable DAY defaults and can omit one DAY 2 exercise", async () => {
+    const value = fixture();
+    currentDb = value.db;
+    value.db.exec(
+      "INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('owner-c', 'Owner C', 'c@example.test', 1, 0, 0)",
+    );
+    let queryCount = 0;
+    const countedDb = d1Adapter(value.db, () => {
+      queryCount += 1;
+    });
+    const first = await ensureStarterProgramForOwner(countedDb, "owner-c");
+    expect(queryCount).toBeLessThan(50);
+    const second = await ensureStarterProgramForOwner(value.DB, "owner-c");
+    expect(second.id).toBe(first.id);
+
+    const draft = await makeCycleDraft(value.DB, "owner-c");
+    expect(draft.program?.days).toHaveLength(4);
+    const day2 = draft.program?.days[1];
+    expect(day2?.slots).toHaveLength(5);
+    const pushUpOptions = draft.program?.days[0]?.slots[0]?.options.map(
+      (exercise) => exercise.name,
+    );
+    expect(pushUpOptions).toContain("膝つき腕立て伏せ");
+    expect(pushUpOptions).not.toContain("ヒップリフト");
+    const unavailable = day2?.slots.find(
+      (slot) => slot.name === "バードドッグ",
+    );
+    expect(unavailable).toBeDefined();
+    expect(day2?.slots.map((slot) => slot.options[0]?.name)).toEqual(
+      day2?.slots.map((slot) => slot.name),
+    );
+
+    const result = await confirmCycleForOwner(value.DB, "owner-c", {
+      clientMutationId: "starter-cycle",
+      programId: first.id,
+      startDate: "2026-09-26",
+      removedSlotIds: [unavailable?.id ?? ""],
+      selections: (draft.program?.days.flatMap((day) => day.slots) ?? [])
+        .filter((slot) => slot.id !== unavailable?.id)
+        .map((slot) => ({
+          slotId: slot.id,
+          exerciseId: slot.options[0]?.id ?? "",
+          target: { weightKg: 0, rep: 5, targetRpe: 8 },
+        })),
+    });
+    expect(
+      value.db
+        .prepare(
+          "SELECT COUNT(*) AS count FROM cycle_slot_selection WHERE cycleId = ?",
+        )
+        .get(result.cycleId),
+    ).toEqual({ count: 16 });
+  });
+
   it("removes one DAY slot while keeping another available to start", async () => {
     const value = fixture();
     currentDb = value.db;

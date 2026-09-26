@@ -19,6 +19,7 @@ import {
   confirmCycle,
   createCycleDraft,
   createProgram,
+  ensureStarterProgram,
   manageExercise,
 } from "#/server/cycle-functions";
 import { getOfflineBootstrap } from "#/server/offline-functions";
@@ -185,11 +186,14 @@ function Today() {
     return (
       <>
         {workout}
-        <InitialSetup
-          exercises={draft.exercises}
-          hasPrograms={draft.programs.length > 0}
-          onChanged={() => router.invalidate()}
-        />
+        <div className="hidden md:block">
+          <InitialSetup
+            exercises={draft.exercises}
+            hasPrograms={draft.programs.length > 0}
+            onChanged={() => router.invalidate()}
+          />
+        </div>
+        <MobileStarterSetup />
       </>
     );
   }
@@ -209,6 +213,44 @@ function Today() {
         }
       />
     </>
+  );
+}
+
+function MobileStarterSetup() {
+  const router = useRouter();
+  const [error, setError] = useState(false);
+
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 767px)");
+    let started = false;
+    const prepare = () => {
+      if (!media.matches || started) return;
+      started = true;
+      void ensureStarterProgram()
+        .then(() => router.invalidate())
+        .catch(() => setError(true));
+    };
+    prepare();
+    media.addEventListener("change", prepare);
+    return () => media.removeEventListener("change", prepare);
+  }, [router]);
+
+  return (
+    <section className="sp-cycle-menu md:hidden" aria-live="polite">
+      <h1 className="text-2xl font-semibold">DAY 1 のメニュー</h1>
+      <p className="mt-4 text-sm text-[var(--muted)]">
+        {error ? "メニューを準備できませんでした。" : "メニューを準備中…"}
+      </p>
+      {error ? (
+        <button
+          className="sp-primary-button mt-6"
+          type="button"
+          onClick={() => window.location.reload()}
+        >
+          再試行
+        </button>
+      ) : null}
+    </section>
   );
 }
 
@@ -751,17 +793,36 @@ function CycleSetup({
                 (item) => item.id === selectionsBySlot[slot.id],
               );
               return (
-                <button
+                <div
                   key={slot.id}
-                  className="flex min-h-16 items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--surface-1)] px-4 text-left"
-                  type="button"
-                  onClick={() => setMobileSlotId(slot.id)}
+                  className="flex min-h-16 items-center rounded-xl border border-[var(--border)] bg-[var(--surface-1)]"
                 >
-                  <span>{exercise?.name ?? slot.name}</span>
-                  <span aria-hidden="true" className="text-[#78e8fa]">
-                    変更 ›
-                  </span>
-                </button>
+                  <button
+                    className="flex min-h-16 flex-1 items-center justify-between px-4 text-left"
+                    type="button"
+                    onClick={() => setMobileSlotId(slot.id)}
+                  >
+                    <span>{exercise?.name ?? slot.name}</span>
+                    <span aria-hidden="true" className="text-[#78e8fa]">
+                      変更 ›
+                    </span>
+                  </button>
+                  <button
+                    className="min-h-11 shrink-0 px-3 text-sm text-[var(--danger)] disabled:opacity-40"
+                    type="button"
+                    aria-label={`${exercise?.name ?? slot.name}を削除`}
+                    disabled={
+                      (mobileDay?.slots.filter(
+                        (item) => !removedSlotIds.includes(item.id),
+                      ).length ?? 0) <= 1
+                    }
+                    onClick={() =>
+                      setRemovedSlotIds((current) => [...current, slot.id])
+                    }
+                  >
+                    削除
+                  </button>
+                </div>
               );
             })}
         </div>
