@@ -10,7 +10,7 @@ const rpe = z.union([
   z.literal(10),
 ]);
 const nullableRpe = rpe.nullable().default(null);
-export const MAX_PROGRAM_SLOTS = 20;
+export const MAX_PROGRAM_SLOTS = 32;
 export const MAX_PROGRAM_OPTIONS = 100;
 
 export const manageExerciseInputSchema = z.object({

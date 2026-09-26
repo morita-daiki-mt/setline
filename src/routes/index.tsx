@@ -1,10 +1,8 @@
 import { Button } from "@heroui/react";
-import { IconCheck } from "@tabler/icons-react";
 import { createFileRoute, redirect, useRouter } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { WorkoutToday } from "#/components/workout";
 import { targetAfterExerciseChange, weightModes } from "#/domain/cycles";
-import { recommendationReasonText } from "#/domain/recommendation";
 import { unwrapServerResponse } from "#/lib/server-response";
 import {
   type CachedDashboard,
@@ -246,29 +244,21 @@ function Today() {
   if (!draft) return workout;
 
   if (!draft.program) {
-    return (
-      <>
-        {workout}
-        <StarterSetup />
-      </>
-    );
+    return <StarterSetup />;
   }
 
   return (
-    <>
-      {workout}
-      <CycleSetup
-        key={`${draft.program.id}:${draft.previousCycleId ?? "initial"}`}
-        draft={draft as Draft & { program: Program }}
-        programId={search.programId}
-        onProgramChange={(programId) =>
-          router.navigate({
-            to: "/",
-            search: { programId: programId || undefined },
-          })
-        }
-      />
-    </>
+    <CycleSetup
+      key={`${draft.program.id}:${draft.previousCycleId ?? "initial"}`}
+      draft={draft as Draft & { program: Program }}
+      programId={search.programId}
+      onProgramChange={(programId) =>
+        router.navigate({
+          to: "/",
+          search: { programId: programId || undefined },
+        })
+      }
+    />
   );
 }
 
@@ -624,9 +614,6 @@ function CycleSetup({
   onComplete?: () => void | Promise<void>;
 }) {
   const program = draft.program;
-  const initialStarterSetup =
-    !!editCycleId ||
-    (program.id.startsWith("starter:") && !draft.previousCycleId);
   const router = useRouter();
   const slots = program.days.flatMap((day) => day.slots);
   const [selections, setSelections] = useState<Record<string, string>>(() =>
@@ -657,7 +644,6 @@ function CycleSetup({
   const [confirmed, setConfirmed] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [showExerciseForm, setShowExerciseForm] = useState(false);
-  const [showProgramForm, setShowProgramForm] = useState(false);
   const [mobileDayId, setMobileDayId] = useState(program.days[0]?.id ?? "");
   const [mobileSlotId, setMobileSlotId] = useState<string | null>(null);
   const [removedSlotIds, setRemovedSlotIds] = useState<string[]>(
@@ -684,21 +670,9 @@ function CycleSetup({
   );
   const mobileDay = program.days.find((day) => day.id === mobileDayId);
   const mobileSlot = mobileDay?.slots.find((slot) => slot.id === mobileSlotId);
-
-  function updateTarget(
-    slotId: string,
-    field: "weightKg" | "rep" | "targetRpe",
-    value: string,
-  ) {
-    setTargets((current) => ({
-      ...current,
-      [slotId]: {
-        ...targetsBySlot[slotId],
-        ...current[slotId],
-        [field]: value,
-      },
-    }));
-  }
+  const mobileExercise = mobileSlot?.options.find(
+    (exercise) => exercise.id === selectionsBySlot[mobileSlot.id],
+  );
 
   async function submit() {
     if (submitting) return;
@@ -785,8 +759,8 @@ function CycleSetup({
             ? "メニューを変更できる状態ではありません。画面を再読み込みしてください。"
             : "別の操作でサイクルが確定しました。画面を再読み込みして最新状態を確認してください。"
           : editCycleId
-            ? "メニューを保存できませんでした。重量、REP、刻みを確認してください。"
-            : "サイクルを確定できませんでした。重量、REP、刻みを確認してください。",
+            ? "メニューを保存できませんでした。種目を確認してください。"
+            : "サイクルを確定できませんでした。種目を確認してください。",
       );
     } finally {
       setSubmitting(false);
@@ -795,9 +769,7 @@ function CycleSetup({
 
   return (
     <section className="mx-auto flex w-full max-w-4xl flex-col gap-6">
-      <div
-        className={`sp-cycle-menu ${initialStarterSetup ? "" : "md:hidden"}`}
-      >
+      <div className="sp-cycle-menu">
         {editCycleId ? (
           <button
             className="mb-4 min-h-11 text-sm text-[var(--muted)]"
@@ -808,7 +780,7 @@ function CycleSetup({
           </button>
         ) : null}
         <h1 className="text-2xl font-semibold">
-          {mobileDay?.name ?? "DAY"} のメニュー
+          DAY {mobileDay ? mobileDay.orderIndex + 1 : 1} のメニュー
         </h1>
         <p className="mt-2 text-sm text-[var(--muted)]">
           {editCycleId
@@ -842,7 +814,7 @@ function CycleSetup({
           >
             {program.days.map((day) => (
               <option key={day.id} value={day.id}>
-                {day.name}
+                DAY {day.orderIndex + 1}
               </option>
             ))}
           </select>
@@ -939,6 +911,19 @@ function CycleSetup({
               ? "変更を保存"
               : "メニューを確定する"}
         </button>
+        {!editCycleId ? (
+          <details className="mt-6 text-sm">
+            <summary className="cursor-pointer">別のプログラムを作成</summary>
+            <div className="mt-4">
+              <ProgramForm
+                exercises={draft.exercises}
+                disabled={false}
+                hasPrograms={draft.programs.length > 0}
+                onSaved={() => void router.invalidate()}
+              />
+            </div>
+          </details>
+        ) : null}
         {mobileSlot || showExerciseForm ? (
           <div className="fixed inset-0 z-30 flex items-end bg-black/70">
             <button
@@ -1020,59 +1005,12 @@ function CycleSetup({
                       </button>
                     ))}
                   </div>
-                  <div className="mt-5 grid grid-cols-3 gap-2 border-t border-[var(--border)] pt-5">
-                    <label className="grid gap-1 text-xs">
-                      重量 kg
-                      <input
-                        className={inputClass}
-                        type="number"
-                        min="0"
-                        step="0.001"
-                        value={targetsBySlot[mobileSlot.id].weightKg}
-                        onChange={(event) =>
-                          updateTarget(
-                            mobileSlot.id,
-                            "weightKg",
-                            event.target.value,
-                          )
-                        }
-                      />
-                    </label>
-                    <label className="grid gap-1 text-xs">
-                      REP
-                      <input
-                        className={inputClass}
-                        type="number"
-                        min={mobileSlot.repMin}
-                        max={mobileSlot.repMax}
-                        value={targetsBySlot[mobileSlot.id].rep}
-                        onChange={(event) =>
-                          updateTarget(mobileSlot.id, "rep", event.target.value)
-                        }
-                      />
-                    </label>
-                    <label className="grid gap-1 text-xs">
-                      RPE
-                      <select
-                        className={inputClass}
-                        value={targetsBySlot[mobileSlot.id].targetRpe}
-                        onChange={(event) =>
-                          updateTarget(
-                            mobileSlot.id,
-                            "targetRpe",
-                            event.target.value,
-                          )
-                        }
-                      >
-                        <option value="">なし</option>
-                        {[6, 7, 8, 9, 9.5, 10].map((rpe) => (
-                          <option key={rpe} value={rpe}>
-                            {rpe}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
+                  {mobileExercise ? (
+                    <ExerciseEditor
+                      key={mobileExercise.id}
+                      exercise={mobileExercise}
+                    />
+                  ) : null}
                   <button
                     className="mt-5 min-h-11 text-[var(--danger)]"
                     type="button"
@@ -1096,320 +1034,6 @@ function CycleSetup({
             </section>
           </div>
         ) : null}
-      </div>
-      <div className={initialStarterSetup ? "hidden" : "hidden md:contents"}>
-        <header>
-          <p className="text-sm text-[var(--muted)]">
-            {draft.previousCycleId ? "次のサイクル" : "初回セットアップ"}
-          </p>
-          <h1 className="mt-1 text-3xl font-semibold tracking-tight">
-            サイクル設定
-          </h1>
-        </header>
-        <section
-          className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5"
-          aria-labelledby="cycle-additional-settings"
-        >
-          <h2 id="cycle-additional-settings" className="text-lg font-medium">
-            設定を追加
-          </h2>
-          <div className="mt-3 flex flex-wrap gap-3">
-            <Button
-              variant="secondary"
-              aria-expanded={showExerciseForm}
-              onPress={() => setShowExerciseForm((open) => !open)}
-            >
-              種目を追加
-            </Button>
-            <Button
-              variant="secondary"
-              aria-expanded={showProgramForm}
-              onPress={() => setShowProgramForm((open) => !open)}
-            >
-              プログラムを追加
-            </Button>
-          </div>
-          {showExerciseForm ? (
-            <div className="mt-4">
-              <ExerciseForm onSaved={() => void router.invalidate()} />
-            </div>
-          ) : null}
-          {showProgramForm ? (
-            <div className="mt-4">
-              <ProgramForm
-                exercises={draft.exercises}
-                disabled={false}
-                hasPrograms
-                onSaved={() => void router.invalidate()}
-              />
-            </div>
-          ) : null}
-        </section>
-        <fieldset
-          className="grid gap-6 border-0 p-0"
-          disabled={submitting || !!confirmed}
-        >
-          <legend className="sr-only">サイクル設定入力</legend>
-          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5">
-            <label className="grid gap-2 text-sm">
-              プログラム
-              <select
-                className={inputClass}
-                value={programId ?? program.id}
-                onChange={(event) => onProgramChange(event.target.value)}
-              >
-                {draft.programs.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="mt-4 grid gap-2 text-sm sm:max-w-xs">
-              開始日
-              <input
-                className={inputClass}
-                type="date"
-                value={startDate}
-                onChange={(event) => setStartDate(event.target.value)}
-              />
-            </label>
-          </div>
-          {program.days.map((day) => (
-            <section key={day.id} aria-labelledby={`day-${day.id}`}>
-              <h2 id={`day-${day.id}`} className="mb-3 text-lg font-medium">
-                {day.name}
-              </h2>
-              <div className="grid gap-4">
-                {day.slots.map((slot) => {
-                  const selected = slot.options.find(
-                    (exercise) => exercise.id === selectionsBySlot[slot.id],
-                  );
-                  const target = targetsBySlot[slot.id];
-                  const validation = targetValidation(slot, selected, target);
-                  const errorId = `slot-${slot.id}-error`;
-                  const changed =
-                    slot.selectedExerciseId !== null &&
-                    slot.selectedExerciseId !== selectionsBySlot[slot.id];
-                  return (
-                    <article
-                      key={slot.id}
-                      className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5"
-                    >
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div>
-                          <p className="text-sm text-[var(--muted)]">種目枠</p>
-                          <h3 className="mt-1 text-lg font-medium">
-                            {slot.name}
-                          </h3>
-                        </div>
-                        {changed ? (
-                          <span className="rounded-full bg-[var(--surface-2)] px-3 py-1 text-xs text-[var(--warning)]">
-                            変更
-                          </span>
-                        ) : slot.inherited ? (
-                          <span className="rounded-full bg-[var(--surface-2)] px-3 py-1 text-xs text-[var(--muted)]">
-                            前回から継承
-                          </span>
-                        ) : null}
-                      </div>
-                      <label className="mt-4 grid gap-2 text-sm">
-                        種目選択
-                        <select
-                          className={inputClass}
-                          value={selectionsBySlot[slot.id]}
-                          aria-invalid={validation.selection ? true : undefined}
-                          aria-describedby={
-                            validation.selection ? errorId : undefined
-                          }
-                          onChange={(event) => {
-                            const nextExerciseId = event.target.value;
-                            setSelections((current) => ({
-                              ...current,
-                              [slot.id]: nextExerciseId,
-                            }));
-                            const nextTarget = targetAfterExerciseChange({
-                              currentExerciseId: selectionsBySlot[slot.id],
-                              nextExerciseId,
-                              originalExerciseId: slot.selectedExerciseId,
-                              originalTarget: {
-                                weightGrams: Math.round(
-                                  slot.target.weightKg * 1000,
-                                ),
-                                rep: slot.target.rep,
-                                targetRpe: slot.target.targetRpe,
-                              },
-                              repMin: slot.repMin,
-                              defaultTargetRpe: slot.targetRpe,
-                            });
-                            if (nextTarget) {
-                              setTargets((current) => ({
-                                ...current,
-                                [slot.id]: {
-                                  weightKg: String(
-                                    nextTarget.weightGrams / 1000,
-                                  ),
-                                  rep: String(nextTarget.rep),
-                                  targetRpe: nextTarget.targetRpe
-                                    ? String(nextTarget.targetRpe)
-                                    : "",
-                                },
-                              }));
-                            }
-                          }}
-                        >
-                          <option value="">未設定</option>
-                          {slot.options.map((exercise) => (
-                            <option key={exercise.id} value={exercise.id}>
-                              {exercise.name}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      {validation.message ? (
-                        <p
-                          id={errorId}
-                          className="mt-2 text-sm text-[var(--warning)]"
-                          role="alert"
-                        >
-                          {validation.message}
-                        </p>
-                      ) : null}
-                      {selected ? (
-                        <ExerciseEditor key={selected.id} exercise={selected} />
-                      ) : null}
-                      {slot.recommendation && !changed ? (
-                        <div className="mt-3 rounded-lg bg-[var(--surface-2)] p-3 text-sm text-[var(--muted)]">
-                          <p>
-                            推薦理由：
-                            {recommendationReasonText(
-                              slot.recommendation.reasonCode,
-                              slot.recommendation.params,
-                            )}
-                          </p>
-                          {slot.recommendation.previous ? (
-                            <p>
-                              前回実績：
-                              {slot.recommendation.previous.weightGrams / 1000}
-                              kg /{" "}
-                              {slot.recommendation.previous.leftRep !== null &&
-                              slot.recommendation.previous.rightRep !== null
-                                ? `左${slot.recommendation.previous.leftRep}・右${slot.recommendation.previous.rightRep}REP`
-                                : `${slot.recommendation.previous.rep}REP`}
-                              {slot.recommendation.previous.rpe !== null
-                                ? ` / RPE ${slot.recommendation.previous.rpe}`
-                                : ""}
-                            </p>
-                          ) : null}
-                          {slot.recommendation.usedSetIds ? (
-                            <p>
-                              参照セット {slot.recommendation.usedSetIds.length}
-                              件
-                            </p>
-                          ) : null}
-                        </div>
-                      ) : changed ? (
-                        <p className="mt-3 text-sm text-[var(--warning)]">
-                          種目が変更されたため、自動提案は適用していません。
-                        </p>
-                      ) : null}
-                      <div className="mt-5 border-t border-[var(--border)] pt-4">
-                        <p className="text-sm font-medium">Week 1目標</p>
-                        <div className="mt-3 grid gap-3 sm:grid-cols-3">
-                          <label className="grid gap-2 text-sm">
-                            重量（kg）
-                            <input
-                              className={inputClass}
-                              type="number"
-                              min="0"
-                              step="0.001"
-                              value={target.weightKg}
-                              aria-invalid={
-                                validation.weight ? true : undefined
-                              }
-                              aria-describedby={
-                                validation.weight ? errorId : undefined
-                              }
-                              onChange={(event) =>
-                                updateTarget(
-                                  slot.id,
-                                  "weightKg",
-                                  event.target.value,
-                                )
-                              }
-                            />
-                          </label>
-                          <label className="grid gap-2 text-sm">
-                            REP（{slot.repMin}〜{slot.repMax}）
-                            <input
-                              className={inputClass}
-                              type="number"
-                              min={slot.repMin}
-                              max={slot.repMax}
-                              value={target.rep}
-                              aria-invalid={validation.rep ? true : undefined}
-                              aria-describedby={
-                                validation.rep ? errorId : undefined
-                              }
-                              onChange={(event) =>
-                                updateTarget(slot.id, "rep", event.target.value)
-                              }
-                            />
-                          </label>
-                          <label className="grid gap-2 text-sm">
-                            目標RPE
-                            <select
-                              className={inputClass}
-                              value={target.targetRpe}
-                              onChange={(event) =>
-                                updateTarget(
-                                  slot.id,
-                                  "targetRpe",
-                                  event.target.value,
-                                )
-                              }
-                            >
-                              <option value="">指定なし</option>
-                              {[6, 7, 8, 9, 9.5, 10].map((rpe) => (
-                                <option key={rpe} value={rpe}>
-                                  {rpe}
-                                </option>
-                              ))}
-                            </select>
-                          </label>
-                        </div>
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
-            </section>
-          ))}
-        </fieldset>
-        {error ? (
-          <p className="text-sm text-[var(--danger)]" role="alert">
-            {error}
-          </p>
-        ) : null}
-        {confirmed ? (
-          <output
-            className="block text-sm text-[var(--success)]"
-            aria-live="polite"
-          >
-            {confirmed}
-          </output>
-        ) : null}
-        <Button
-          className="min-h-12 w-full justify-center gap-2 font-semibold"
-          isDisabled={submitting || !!confirmed}
-          onPress={submit}
-        >
-          <IconCheck aria-hidden="true" size={20} stroke={1.75} />
-          {submitting ? "確定中…" : "サイクルを確定する"}
-        </Button>
-        <p className="text-center text-xs text-[var(--muted)]">
-          推薦値は開始前に編集でき、確定した値でセッションを開始します。
-        </p>
       </div>
     </section>
   );

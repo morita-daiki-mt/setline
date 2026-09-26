@@ -143,16 +143,17 @@ test("runs online workout state transitions", async ({
   await page.getByRole("button", { name: "トレーニングを開始" }).click();
   await page.getByRole("button", { name: "部分完了" }).click();
   await expect(
-    page.locator("p:visible").filter({ hasText: /partially-completed/ }),
+    page.getByRole("heading", { name: "DAY 1 のメニュー" }),
   ).toBeVisible();
+  await page.getByRole("link", { name: "履歴" }).first().click();
+  await page.locator('a[href^="/history/"]:visible').first().click();
+  await expect(page.getByText(/部分完了 \/ /)).toBeVisible();
   await page
     .getByRole("textbox", { name: "取消理由" })
     .fill("部分完了取消の確認");
   await page.getByRole("button", { name: "セッションを取消" }).click();
   await page.getByRole("button", { name: "セッションを復元" }).click();
-  await expect(
-    page.locator("p:visible").filter({ hasText: /partially-completed/ }),
-  ).toBeVisible();
+  await expect(page.getByText(/部分完了 \/ /)).toBeVisible();
 });
 
 test("shows a completed workout in history and opens its snapshot", async ({
@@ -372,10 +373,10 @@ test("sets up a DAY menu on SP", async ({ context, page }, testInfo) => {
   await page.goto("/");
   await page.waitForLoadState("networkidle");
   await expect(
-    page.getByRole("heading", { name: "Day E2E のメニュー" }),
+    page.getByRole("heading", { name: "DAY 1 のメニュー" }),
   ).toBeVisible();
   await page.getByRole("button", { name: "E2Eプレス", exact: true }).click();
-  await page.getByRole("spinbutton", { name: "重量 kg" }).fill("22");
+  await expect(page.getByRole("dialog").getByRole("spinbutton")).toHaveCount(0);
   await page.getByRole("button", { name: "閉じる", exact: true }).click();
   await page.getByRole("button", { name: "＋ 種目を追加" }).click();
   const addExercise = page.getByRole("dialog", { name: "種目を追加" });
@@ -385,9 +386,6 @@ test("sets up a DAY menu on SP", async ({ context, page }, testInfo) => {
     page.getByRole("button", { name: "新しい種目", exact: true }),
   ).toBeVisible();
   await page.getByRole("button", { name: "E2Eプレス", exact: true }).click();
-  await expect(page.getByRole("spinbutton", { name: "重量 kg" })).toHaveValue(
-    "22",
-  );
   await expect(page.getByRole("dialog", { name: "種目を変更" })).toBeVisible();
   await page
     .getByRole("dialog")
@@ -396,6 +394,76 @@ test("sets up a DAY menu on SP", async ({ context, page }, testInfo) => {
   await page.getByRole("button", { name: "メニューを確定する" }).click();
   await expect(
     page.getByRole("heading", { name: "今日のトレーニング" }),
+  ).toBeVisible();
+});
+
+test("shows the DAY menu after a completed cycle", async ({
+  context,
+  page,
+}, testInfo) => {
+  await useWorkoutFixture(context, testInfo);
+  execFileSync(
+    "pnpm",
+    [
+      "exec",
+      "wrangler",
+      "d1",
+      "execute",
+      "setline",
+      "--local",
+      "--persist-to",
+      "/tmp/setline-e2e",
+      "--command",
+      `UPDATE program_day SET name = 'UPPER A' WHERE id = 'e2e-day';
+       INSERT INTO program_day (id, programId, orderIndex, name)
+       VALUES ('e2e-day-2', 'e2e-program', 1, 'LOWER A');
+       INSERT INTO exercise_slot
+         (id, dayId, orderIndex, name, setCount, repMin, repMax,
+          targetRpe, restMinSeconds, restMaxSeconds, ruleId)
+       VALUES ('e2e-slot-2', 'e2e-day-2', 0, 'メイン2', 1, 5, 8, 8, 60, 90, NULL);
+       INSERT INTO slot_option (id, slotId, exerciseId, orderIndex)
+       VALUES ('e2e-option-2', 'e2e-slot-2', 'e2e-exercise', 0);
+       INSERT INTO program_day (id, programId, orderIndex, name)
+       VALUES ('e2e-day-3', 'e2e-program', 2, 'UPPER B'),
+              ('e2e-day-4', 'e2e-program', 3, 'LOWER B');
+       INSERT INTO exercise_slot
+         (id, dayId, orderIndex, name, setCount, repMin, repMax,
+          targetRpe, restMinSeconds, restMaxSeconds, ruleId)
+       VALUES ('e2e-slot-3', 'e2e-day-3', 0, 'メイン3', 1, 5, 8, 8, 60, 90, NULL),
+              ('e2e-slot-4', 'e2e-day-4', 0, 'メイン4', 1, 5, 8, 8, 60, 90, NULL);
+       INSERT INTO slot_option (id, slotId, exerciseId, orderIndex)
+       VALUES ('e2e-option-3', 'e2e-slot-3', 'e2e-exercise', 0),
+              ('e2e-option-4', 'e2e-slot-4', 'e2e-exercise', 0);
+       UPDATE program SET dayCount = 4 WHERE id = 'e2e-program';
+       UPDATE cycle SET status = 'completed', currentWeek = 2 WHERE id = 'e2e-cycle';
+       INSERT INTO workout_session
+         (id, ownerId, cycleId, dayId, week, status, startedAt, endedAt, revision)
+       VALUES ('e2e-history', 'e2e-owner', 'e2e-cycle', 'e2e-day', 2,
+         'completed', 1788220800000, 1788224400000, 0)`,
+    ],
+    { stdio: "ignore" },
+  );
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "DAY 1 のメニュー" }),
+  ).toBeVisible();
+  await expect(page.getByText("直近のセッション")).toHaveCount(0);
+  await page.getByRole("combobox", { name: "DAY" }).selectOption({
+    label: "DAY 2",
+  });
+  await expect(
+    page.getByRole("heading", { name: "DAY 2 のメニュー" }),
+  ).toBeVisible();
+  await page.getByRole("combobox", { name: "DAY" }).selectOption({
+    label: "DAY 4",
+  });
+  await expect(
+    page.getByRole("heading", { name: "DAY 4 のメニュー" }),
+  ).toBeVisible();
+  await expect(page.getByRole("spinbutton")).toHaveCount(0);
+  await page.getByRole("button", { name: "メニューを確定する" }).click();
+  await expect(
+    page.getByRole("button", { name: "W1のメニューを編集" }),
   ).toBeVisible();
 });
 

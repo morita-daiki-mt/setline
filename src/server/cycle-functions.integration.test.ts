@@ -119,6 +119,72 @@ function input(
 
 let currentDb: DatabaseSync | undefined;
 
+describe("imported-size menus", () => {
+  it.each([24, 32])("confirms and edits a %i-slot menu", async (slotCount) => {
+    const fixtureDb = fixture();
+    currentDb = fixtureDb.db;
+    const { db, DB } = fixtureDb;
+    applyMigrations(db, ["0005_quick_master_chief"]);
+    const selections = input("program-a", "slot-a", "exercise-a1").selections;
+    for (let index = 1; index < slotCount; index += 1) {
+      const slotId = `slot-a-${index}`;
+      db.prepare(
+        `INSERT INTO exercise_slot
+         (id, dayId, orderIndex, name, setCount, repMin, repMax,
+          targetRpe, restMinSeconds, restMaxSeconds, ruleId)
+         VALUES (?, 'day-a', ?, ?, 1, 5, 8, 8, 60, 90, NULL)`,
+      ).run(slotId, index, `Slot ${index}`);
+      db.prepare(
+        "INSERT INTO slot_option (id, slotId, exerciseId, orderIndex) VALUES (?, ?, 'exercise-a1', 0)",
+      ).run(`option-a-${index}`, slotId);
+      selections.push({
+        slotId,
+        exerciseId: "exercise-a1",
+        target: { weightKg: 0, rep: 5, targetRpe: null },
+      });
+    }
+    const result = await confirmCycleForOwner(DB, "owner-a", {
+      clientMutationId: `imported-size-menu-${slotCount}`,
+      programId: "program-a",
+      startDate: "2026-09-01",
+      selections,
+    });
+    expect(
+      db
+        .prepare(
+          "SELECT COUNT(*) AS count FROM cycle_slot_selection WHERE cycleId = ?",
+        )
+        .get(result.cycleId),
+    ).toEqual({ count: slotCount });
+    expect(
+      db
+        .prepare(
+          "SELECT COUNT(*) AS count FROM cycle_target WHERE cycleId = ? AND week = 1",
+        )
+        .get(result.cycleId),
+    ).toEqual({ count: slotCount });
+    await updateWeekOneMenuForOwner(DB, "owner-a", {
+      cycleId: result.cycleId,
+      selections,
+      removedSlotIds: [],
+    });
+    expect(
+      db
+        .prepare(
+          "SELECT COUNT(*) AS count FROM cycle_slot_selection WHERE cycleId = ?",
+        )
+        .get(result.cycleId),
+    ).toEqual({ count: slotCount });
+    expect(
+      db
+        .prepare(
+          "SELECT COUNT(*) AS count FROM cycle_target WHERE cycleId = ? AND week = 1",
+        )
+        .get(result.cycleId),
+    ).toEqual({ count: slotCount });
+  });
+});
+
 afterEach(() => {
   currentDb?.close();
   currentDb = undefined;

@@ -139,14 +139,23 @@ describe("M3 input validation", () => {
     ).toBe(true);
     expect(
       createProgramInputSchema.safeParse(programInput([6, 5, 5, 5])).success,
+    ).toBe(true);
+    expect(createProgramInputSchema.safeParse(programInput([24])).success).toBe(
+      true,
+    );
+    expect(
+      createProgramInputSchema.safeParse(programInput([6, 6, 6, 6])).success,
+    ).toBe(true);
+    expect(
+      createProgramInputSchema.safeParse(programInput([9, 8, 8, 8])).success,
     ).toBe(false);
     expect(
       createProgramInputSchema.safeParse(programInput([5, 5, 5, 5], 6)).success,
     ).toBe(false);
-    expect(confirmCycleInputSchema.safeParse(cycleInput(20)).success).toBe(
+    expect(confirmCycleInputSchema.safeParse(cycleInput(24)).success).toBe(
       true,
     );
-    expect(confirmCycleInputSchema.safeParse(cycleInput(21)).success).toBe(
+    expect(confirmCycleInputSchema.safeParse(cycleInput(33)).success).toBe(
       false,
     );
   });

@@ -1037,44 +1037,64 @@ export const createProgram = createServerFn({ method: "POST" })
         now,
       ),
     ];
+    const dayRows: (string | number)[][] = [];
+    const slotRows: (string | number | null)[][] = [];
+    const optionRows: (string | number)[][] = [];
     data.days.forEach((day, dayIndex) => {
       const dayId = crypto.randomUUID();
-      statements.push(
-        DB.prepare(
-          "INSERT INTO program_day (id, programId, orderIndex, name) VALUES (?, ?, ?, ?)",
-        ).bind(dayId, programId, dayIndex, day.name),
-      );
+      dayRows.push([dayId, programId, dayIndex, day.name]);
       day.slots.forEach((slot, slotIndex) => {
         const slotId = crypto.randomUUID();
-        statements.push(
-          DB.prepare(
-            `INSERT INTO exercise_slot
-             (id, dayId, orderIndex, name, setCount, repMin, repMax,
-              targetRpe, restMinSeconds, restMaxSeconds, ruleId)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          ).bind(
-            slotId,
-            dayId,
-            slotIndex,
-            slot.name,
-            slot.setCount,
-            slot.repMin,
-            slot.repMax,
-            slot.targetRpe,
-            slot.restMinSeconds,
-            slot.restMaxSeconds,
-            slot.ruleId,
-          ),
-        );
+        slotRows.push([
+          slotId,
+          dayId,
+          slotIndex,
+          slot.name,
+          slot.setCount,
+          slot.repMin,
+          slot.repMax,
+          slot.targetRpe,
+          slot.restMinSeconds,
+          slot.restMaxSeconds,
+          slot.ruleId,
+        ]);
         [...new Set(slot.exerciseIds)].forEach((exerciseId, optionIndex) => {
-          statements.push(
-            DB.prepare(
-              "INSERT INTO slot_option (id, slotId, exerciseId, orderIndex) VALUES (?, ?, ?, ?)",
-            ).bind(crypto.randomUUID(), slotId, exerciseId, optionIndex),
-          );
+          optionRows.push([
+            crypto.randomUUID(),
+            slotId,
+            exerciseId,
+            optionIndex,
+          ]);
         });
       });
     });
+    for (let offset = 0; offset < dayRows.length; offset += 20) {
+      const rows = dayRows.slice(offset, offset + 20);
+      statements.push(
+        DB.prepare(
+          `INSERT INTO program_day (id, programId, orderIndex, name) VALUES ${rows.map(() => "(?, ?, ?, ?)").join(", ")}`,
+        ).bind(...rows.flat()),
+      );
+    }
+    for (let offset = 0; offset < slotRows.length; offset += 8) {
+      const rows = slotRows.slice(offset, offset + 8);
+      statements.push(
+        DB.prepare(
+          `INSERT INTO exercise_slot
+           (id, dayId, orderIndex, name, setCount, repMin, repMax,
+            targetRpe, restMinSeconds, restMaxSeconds, ruleId)
+           VALUES ${rows.map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").join(", ")}`,
+        ).bind(...rows.flat()),
+      );
+    }
+    for (let offset = 0; offset < optionRows.length; offset += 20) {
+      const rows = optionRows.slice(offset, offset + 20);
+      statements.push(
+        DB.prepare(
+          `INSERT INTO slot_option (id, slotId, exerciseId, orderIndex) VALUES ${rows.map(() => "(?, ?, ?, ?)").join(", ")}`,
+        ).bind(...rows.flat()),
+      );
+    }
     await DB.batch(statements);
     return { id: programId };
   });
@@ -1235,15 +1255,18 @@ export async function confirmCycleForOwner(
       now,
     ),
   );
-  statements.push(
-    DB.prepare(
-      `WITH selections(id, slotId, exerciseId, snapshot) AS
-       (VALUES ${selectionRows.map(() => "(?, ?, ?, ?)").join(", ")})
-       INSERT INTO cycle_slot_selection
-       (id, cycleId, slotId, exerciseId, snapshot, createdAt)
-       SELECT id, ?, slotId, exerciseId, snapshot, ? FROM selections`,
-    ).bind(...selectionRows.flat(), cycleId, now),
-  );
+  for (let offset = 0; offset < selectionRows.length; offset += 20) {
+    const rows = selectionRows.slice(offset, offset + 20);
+    statements.push(
+      DB.prepare(
+        `WITH selections(id, slotId, exerciseId, snapshot) AS
+         (VALUES ${rows.map(() => "(?, ?, ?, ?)").join(", ")})
+         INSERT INTO cycle_slot_selection
+         (id, cycleId, slotId, exerciseId, snapshot, createdAt)
+         SELECT id, ?, slotId, exerciseId, snapshot, ? FROM selections`,
+      ).bind(...rows.flat(), cycleId, now),
+    );
+  }
   for (let offset = 0; offset < targetRows.length; offset += 15) {
     const rows = targetRows.slice(offset, offset + 15);
     statements.push(
@@ -1338,15 +1361,20 @@ export async function updateWeekOneMenuForOwner(
       `DELETE FROM cycle_slot_selection
        WHERE cycleId = ? AND ${editable}`,
     ).bind(data.cycleId, data.cycleId, ownerId),
-    DB.prepare(
-      `WITH selections(id, slotId, exerciseId, snapshot) AS
-       (VALUES ${selectionRows.map(() => "(?, ?, ?, ?)").join(", ")})
-       INSERT INTO cycle_slot_selection
-       (id, cycleId, slotId, exerciseId, snapshot, createdAt)
-       SELECT id, ?, slotId, exerciseId, snapshot, ? FROM selections
-       WHERE ${editable}`,
-    ).bind(...selectionRows.flat(), data.cycleId, now, data.cycleId, ownerId),
   ];
+  for (let offset = 0; offset < selectionRows.length; offset += 20) {
+    const rows = selectionRows.slice(offset, offset + 20);
+    statements.push(
+      DB.prepare(
+        `WITH selections(id, slotId, exerciseId, snapshot) AS
+         (VALUES ${rows.map(() => "(?, ?, ?, ?)").join(", ")})
+         INSERT INTO cycle_slot_selection
+         (id, cycleId, slotId, exerciseId, snapshot, createdAt)
+         SELECT id, ?, slotId, exerciseId, snapshot, ? FROM selections
+         WHERE ${editable}`,
+      ).bind(...rows.flat(), data.cycleId, now, data.cycleId, ownerId),
+    );
+  }
   for (let offset = 0; offset < targetRows.length; offset += 15) {
     const rows = targetRows.slice(offset, offset + 15);
     statements.push(
@@ -1362,7 +1390,16 @@ export async function updateWeekOneMenuForOwner(
     );
   }
   const results = await DB.batch(statements);
-  if (results[3]?.meta.changes !== selectionRows.length) {
+  const selectionResults = results.slice(
+    3,
+    3 + Math.ceil(selectionRows.length / 20),
+  );
+  if (
+    selectionResults.reduce(
+      (count, result) => count + result.meta.changes,
+      0,
+    ) !== selectionRows.length
+  ) {
     throw new Response("Week 1 menu is no longer editable", { status: 409 });
   }
   return { cycleId: data.cycleId };
