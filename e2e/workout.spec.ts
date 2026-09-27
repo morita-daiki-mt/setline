@@ -289,6 +289,80 @@ test("edits a history record and opens progress", async ({
   await expect(page.getByText("重量とREP", { exact: true })).toBeVisible();
 });
 
+test("shows recorded exercises and multiple body-part lines", async ({
+  context,
+  page,
+}, testInfo) => {
+  await useWorkoutFixture(context, testInfo);
+  const first = Date.parse("2026-09-20T03:00:00Z");
+  const second = Date.parse("2026-09-21T03:00:00Z");
+  execFileSync(
+    "pnpm",
+    [
+      "exec",
+      "wrangler",
+      "d1",
+      "execute",
+      "setline",
+      "--local",
+      "--persist-to",
+      "/tmp/setline-e2e",
+      "--command",
+      `INSERT INTO exercise (id, ownerId, name, weightMode, unit, minIncrementGrams, createdAt, updatedAt)
+       VALUES ('progress-bench', 'e2e-owner', 'ベンチプレス', 'external', 'kg', 1000, 0, 0),
+              ('progress-row', 'e2e-owner', 'シーテッドロウ', 'external', 'kg', 1000, 0, 0),
+              ('progress-unused', 'e2e-owner', '未記録の種目', 'external', 'kg', 1000, 0, 0);
+       INSERT INTO workout_session (id, ownerId, cycleId, dayId, week, status, startedAt, endedAt)
+       VALUES ('progress-day-1', 'e2e-owner', 'e2e-cycle', 'e2e-day', 1, 'completed', ${first}, ${first + 60000}),
+              ('progress-day-2', 'e2e-owner', 'e2e-cycle', 'e2e-day', 2, 'completed', ${second}, ${second + 60000});
+       INSERT INTO session_exercise (id, sessionId, slotId, exerciseId, orderIndex, status, exerciseSnapshot, slotSnapshot, recommendationSnapshot)
+       VALUES ('progress-bench-1', 'progress-day-1', 'bench-slot', 'progress-bench', 0, 'completed', '{}', '{}', '{}'),
+              ('progress-row-1', 'progress-day-1', 'row-slot', 'progress-row', 1, 'completed', '{}', '{}', '{}'),
+              ('progress-bench-2', 'progress-day-2', 'bench-slot', 'progress-bench', 0, 'completed', '{}', '{}', '{}'),
+              ('progress-row-2', 'progress-day-2', 'row-slot', 'progress-row', 1, 'completed', '{}', '{}', '{}');
+       INSERT INTO set_log (id, sessionExerciseId, kind, orderIndex, status, actualWeightGrams, actualRep, completedAt)
+       VALUES ('progress-bench-set-1', 'progress-bench-1', 'work', 0, 'completed', 20000, 5, ${first + 30000}),
+              ('progress-row-set-1', 'progress-row-1', 'work', 0, 'completed', 30000, 5, ${first + 30000}),
+              ('progress-bench-set-2', 'progress-bench-2', 'work', 0, 'completed', 22000, 5, ${second + 30000}),
+              ('progress-row-set-2', 'progress-row-2', 'work', 0, 'completed', 33000, 5, ${second + 30000})`,
+    ],
+    { stdio: "ignore" },
+  );
+  await page.goto("/progress?from=2026-09-20&to=2026-09-21");
+  const chart = page.getByRole("img", { name: /部位別の成長。.*2本の線/ });
+  await expect(chart).toBeVisible();
+  await expect(chart.locator("polyline")).toHaveCount(2);
+  await expect(
+    page.getByRole("heading", { name: "ベンチプレス" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "シーテッドロウ" }),
+  ).toBeVisible();
+  await expect(page.getByRole("heading", { name: "未記録の種目" })).toHaveCount(
+    0,
+  );
+  await expect(page.getByRole("heading", { name: "E2Eプレス" })).toHaveCount(0);
+  await expect(page.getByLabel("種目").locator("option")).toHaveCount(3);
+  await page
+    .getByRole("heading", { name: "ベンチプレス" })
+    .locator("..")
+    .click();
+  await expect(page).toHaveURL(/exerciseId=progress-bench/);
+  await expect(
+    page.getByRole("heading", { name: "ベンチプレスの推移" }),
+  ).toBeVisible();
+  await page.getByLabel("終了日").fill("2026-09-22");
+  await expect(page.getByLabel("終了日")).toHaveValue("2026-09-22");
+  await page.getByLabel("開始日").fill("2026-09-22");
+  await expect(page.getByLabel("開始日")).toHaveValue("2026-09-22");
+  await expect(page.getByLabel("終了日")).toHaveValue("2026-09-22");
+  await page.getByRole("button", { name: "適用" }).click();
+  await expect(
+    page.getByRole("heading", { name: "種目別の進捗" }),
+  ).toBeVisible();
+  await expect(page.getByLabel("種目")).toHaveValue("");
+});
+
 test("keeps delayed history pages out of a new filter and renders missing readiness", async ({
   context,
   page,

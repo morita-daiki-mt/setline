@@ -324,14 +324,40 @@ export async function getAnalyticsForOwner(
     ...data.cycleIds,
   );
 
+  const charts = buildAnalytics(currentSets, priorSets, bodyWeightRows);
+  const recordedExerciseIds = data.exerciseId
+    ? (
+        await all<{ exerciseId: string }>(
+          db,
+          `SELECT DISTINCT se.exerciseId
+           FROM set_log sl
+           JOIN session_exercise se ON se.id = sl.sessionExerciseId
+           JOIN workout_session ws ON ws.id = se.sessionId
+           WHERE ws.ownerId = ?
+             AND ws.startedAt >= ? AND ws.startedAt < ?
+             AND ws.status IN ('completed', 'partially-completed')
+             AND sl.kind = 'work' AND sl.status = 'completed'
+             AND sl.actualWeightGrams IS NOT NULL
+             AND (sl.actualRep IS NOT NULL OR
+                  (sl.leftRep IS NOT NULL AND sl.rightRep IS NOT NULL))
+             ${cycleCondition}`,
+          ownerId,
+          range.fromMs,
+          range.toMs,
+          ...data.cycleIds,
+        )
+      ).map((row) => row.exerciseId)
+    : [...new Set(charts.weightRep.map((point) => point.exerciseId))];
+
   return {
     from: range.from,
     to: range.to,
     selectedExerciseId: data.exerciseId ?? null,
     selectedCycleIds: data.cycleIds,
     exercises,
+    recordedExerciseIds,
     cycles,
-    charts: buildAnalytics(currentSets, priorSets, bodyWeightRows),
+    charts,
     rules: {
       e1rm: "e1RM = 重量 × (1 + REP / 30)、REP 1〜10。対象外の重量形式は表示しない。",
       repPr:

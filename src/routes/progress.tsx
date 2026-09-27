@@ -1,7 +1,16 @@
 import { Button } from "@heroui/react";
-import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
+import {
+  createFileRoute,
+  Link,
+  redirect,
+  useRouter,
+} from "@tanstack/react-router";
 import { type FormEvent, useEffect, useState } from "react";
 import { overlaySeriesSegments } from "#/domain/analytics";
+import {
+  type BodyPart,
+  bodyPartGrowthSeries,
+} from "#/domain/body-part-progress";
 import { unwrapServerResponse } from "#/lib/server-response";
 import { getAnalytics } from "#/server/analytics-functions";
 
@@ -25,15 +34,29 @@ export const Route = createFileRoute("/progress")({
   }),
   loaderDeps: ({ search }) => search,
   loader: async ({ deps }) => {
-    try {
-      return {
-        analytics: unwrapServerResponse(await getAnalytics({ data: deps })),
-        offline: false,
-      };
-    } catch (error) {
-      if (error instanceof Response) throw error;
-      return { analytics: null, offline: true };
+    const result = await (async () => {
+      try {
+        return {
+          analytics: unwrapServerResponse(await getAnalytics({ data: deps })),
+          offline: false,
+        };
+      } catch (error) {
+        if (error instanceof Response) throw error;
+        return { analytics: null, offline: true };
+      }
+    })();
+    if (
+      deps.exerciseId &&
+      result.analytics &&
+      !result.analytics.recordedExerciseIds.includes(deps.exerciseId)
+    ) {
+      throw redirect({
+        to: "/progress",
+        search: { ...deps, exerciseId: undefined },
+        replace: true,
+      });
     }
+    return result;
   },
   pendingComponent: () => (
     <output className="text-sm text-[var(--muted)]">
@@ -162,6 +185,161 @@ function Chart({
           </div>
         </>
       )}
+    </section>
+  );
+}
+
+const partColors: Record<BodyPart, string> = {
+  胸: "#78e8fa",
+  背中: "#f4b266",
+  肩: "#b2d979",
+  腕: "#d49dfa",
+  脚: "#f582a7",
+  体幹: "#7fb7ff",
+};
+
+function BodyPartChart({
+  series,
+}: {
+  series: ReturnType<typeof bodyPartGrowthSeries>;
+}) {
+  const width = 640;
+  const height = 240;
+  const padding = 40;
+  const dates = [
+    ...new Set(
+      series.flatMap(({ points }) => points.map((point) => point.date)),
+    ),
+  ].sort();
+  const times = dates.map((date) => Date.parse(`${date}T00:00:00Z`));
+  const earliest = times[0] ?? 0;
+  const span = (times.at(-1) ?? earliest) - earliest || 1;
+  const values = series.flatMap(({ points }) =>
+    points.map((point) => point.value),
+  );
+  const low = Math.min(100, ...values) - 5;
+  const high = Math.max(100, ...values) + 5;
+  const x = (date: string) =>
+    dates.length === 1
+      ? width / 2
+      : padding +
+        ((Date.parse(`${date}T00:00:00Z`) - earliest) / span) *
+          (width - padding * 2);
+  const y = (value: number) =>
+    height - padding - ((value - low) / (high - low)) * (height - padding * 2);
+
+  return (
+    <section className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5">
+      <h2 className="text-lg font-semibold">部位別の成長</h2>
+      <p className="mt-1 text-sm text-[var(--muted)]">
+        各種目の初回の推定1RMを100とした指数。同じ部位の種目の平均です。
+      </p>
+      {series.length === 0 ? (
+        <p className="mt-4 text-sm text-[var(--muted)]">
+          この期間にグラフへ表示できる記録はありません。
+        </p>
+      ) : (
+        <>
+          <svg
+            className="mt-4 h-60 w-full"
+            viewBox={`0 0 ${width} ${height}`}
+            role="img"
+            aria-label={`部位別の成長。 ${series.map(({ part }) => part).join("、")}の${series.length}本の線`}
+          >
+            <line
+              x1={padding}
+              x2={width - padding}
+              y1={y(100)}
+              y2={y(100)}
+              stroke="var(--muted)"
+              strokeDasharray="4 4"
+            />
+            <text x={0} y={y(100) + 4} fill="var(--muted)" fontSize="12">
+              100
+            </text>
+            {series.map(({ part, points }) => (
+              <g key={part}>
+                <polyline
+                  fill="none"
+                  stroke={partColors[part]}
+                  strokeWidth="3"
+                  points={points
+                    .map((point) => `${x(point.date)},${y(point.value)}`)
+                    .join(" ")}
+                />
+                {points.map((point) => (
+                  <circle
+                    key={point.date}
+                    cx={x(point.date)}
+                    cy={y(point.value)}
+                    r="4"
+                    fill={partColors[part]}
+                  >
+                    <title>
+                      {part} {point.date}：{point.value.toFixed(1)}
+                    </title>
+                  </circle>
+                ))}
+              </g>
+            ))}
+            <text x={padding} y={height - 6} fill="var(--muted)" fontSize="12">
+              {dates[0]}
+            </text>
+            <text
+              x={width - padding}
+              y={height - 6}
+              fill="var(--muted)"
+              fontSize="12"
+              textAnchor="end"
+            >
+              {dates.at(-1)}
+            </text>
+          </svg>
+          <div className="mt-3 flex flex-wrap gap-3 text-sm">
+            {series.map(({ part, points }) => (
+              <span key={part} className="inline-flex items-center gap-2">
+                <span
+                  className="h-2.5 w-2.5 rounded-full"
+                  style={{ backgroundColor: partColors[part] }}
+                />
+                {part} {points.at(-1)?.value.toFixed(1)}
+              </span>
+            ))}
+          </div>
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <caption className="sr-only">部位別成長指数の数値</caption>
+              <thead>
+                <tr>
+                  <th className="px-2 py-2 font-normal">日付</th>
+                  {series.map(({ part }) => (
+                    <th key={part} className="px-2 py-2 font-normal">
+                      {part}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {dates.map((date) => (
+                  <tr key={date} className="border-t border-[var(--border)]">
+                    <td className="px-2 py-2">{date}</td>
+                    {series.map(({ part, points }) => (
+                      <td key={part} className="px-2 py-2">
+                        {points
+                          .find((point) => point.date === date)
+                          ?.value.toFixed(1) ?? "－"}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+      <p className="mt-3 text-xs text-[var(--muted)]">
+        推定1RMを計算できる重量形式・REPの記録を対象にします。部位は種目名から判定します。
+      </p>
     </section>
   );
 }
@@ -311,13 +489,16 @@ function ProgressPage() {
   const [to, setTo] = useState(search.to ?? "");
   const [exerciseId, setExerciseId] = useState(search.exerciseId ?? "");
   const [cycleIds, setCycleIds] = useState(search.cycleIds);
+  const cycleIdsKey = JSON.stringify(search.cycleIds);
 
   useEffect(() => {
     setFrom(search.from ?? "");
     setTo(search.to ?? "");
     setExerciseId(search.exerciseId ?? "");
-    setCycleIds(search.cycleIds);
-  }, [search.from, search.to, search.exerciseId, search.cycleIds]);
+  }, [search.from, search.to, search.exerciseId]);
+  useEffect(() => {
+    setCycleIds(JSON.parse(cycleIdsKey) as string[]);
+  }, [cycleIdsKey]);
 
   if (offline || !analytics) {
     return (
@@ -381,6 +562,9 @@ function ProgressPage() {
   const selectedExercise = analytics.exercises.find(
     (exercise) => exercise.id === search.exerciseId,
   );
+  const recordedExercises = analytics.exercises.filter((exercise) =>
+    analytics.recordedExerciseIds.includes(exercise.id),
+  );
   const pointsByExercise = Map.groupBy(
     analytics.charts.weightRep,
     (point) => point.exerciseId,
@@ -388,6 +572,10 @@ function ProgressPage() {
   const e1rmByExercise = Map.groupBy(
     analytics.charts.e1rm,
     (point) => point.exerciseId,
+  );
+  const partSeries = bodyPartGrowthSeries(
+    analytics.exercises,
+    analytics.charts.e1rm,
   );
 
   return (
@@ -427,7 +615,7 @@ function ProgressPage() {
             onChange={(event) => setExerciseId(event.target.value)}
           >
             <option value="">すべての種目</option>
-            {analytics.exercises.map((exercise) => (
+            {recordedExercises.map((exercise) => (
               <option key={exercise.id} value={exercise.id}>
                 {exercise.name}
               </option>
@@ -468,12 +656,15 @@ function ProgressPage() {
       </p>
       {!selectedExercise ? (
         <section>
-          <h2 className="mb-3 text-lg font-semibold">種目別の進捗</h2>
-          {analytics.exercises.length === 0 ? (
-            <p className="text-sm text-[var(--muted)]">種目がありません。</p>
+          <BodyPartChart series={partSeries} />
+          <h2 className="mb-3 mt-6 text-lg font-semibold">種目別の進捗</h2>
+          {recordedExercises.length === 0 ? (
+            <p className="text-sm text-[var(--muted)]">
+              この期間の記録はありません。
+            </p>
           ) : (
             <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-              {analytics.exercises.map((exercise) => {
+              {recordedExercises.map((exercise) => {
                 const points = pointsByExercise.get(exercise.id) ?? [];
                 const first = points[0];
                 const latest = points.at(-1);
@@ -512,11 +703,7 @@ function ProgressPage() {
                           </p>
                         ) : null}
                       </>
-                    ) : (
-                      <p className="mt-3 text-sm text-[var(--muted)]">
-                        この期間の記録はありません。
-                      </p>
-                    )}
+                    ) : null}
                   </Link>
                 );
               })}
