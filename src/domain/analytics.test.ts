@@ -56,6 +56,15 @@ describe("analytics", () => {
     });
   });
 
+  it("keeps one representative record per exercise in the same session", () => {
+    expect(
+      weightRepPoints([
+        set("press", { sessionId: "shared", exerciseId: "press" }),
+        set("squat", { sessionId: "shared", exerciseId: "squat" }),
+      ]).map((point) => point.exerciseId),
+    ).toEqual(["press", "squat"]);
+  });
+
   it("marks only strict same-weight REP improvements as PRs", () => {
     const points = repPrPoints([
       set("first", { startedAt: 1_000, actualRep: 6 }),

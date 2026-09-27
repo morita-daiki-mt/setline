@@ -9,6 +9,7 @@ TODOは作業状況を素早く確認する文書なので、説明文向けの 
 
 ## Active
 
+- [M7: 種目別の進捗](M7_EXERCISE_PROGRESS_TODO.md)
 - [M5: 推薦エンジン](M5_RECOMMENDATION_ENGINE_TODO.md)
 - [M4: セッションのオンライン版](M4_ONLINE_WORKOUT_SESSIONS_TODO.md)
 

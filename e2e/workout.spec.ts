@@ -271,7 +271,21 @@ test("edits a history record and opens progress", async ({
   await expect(
     page.getByRole("heading", { name: "進捗", exact: true }),
   ).toBeVisible();
-  await page.getByLabel("種目").selectOption("e2e-exercise");
+  await expect(
+    page.getByRole("heading", { name: "種目別の進捗" }),
+  ).toBeVisible();
+  await expect(page.getByRole("heading", { name: "体重" })).toHaveCount(0);
+  const progressCard = page
+    .getByRole("heading", { name: "E2Eプレス" })
+    .locator("..");
+  await expect(progressCard).toContainText("初回");
+  await expect(progressCard).toContainText("直近");
+  await expect(progressCard).toContainText("20kg × 8REP");
+  await progressCard.click();
+  await expect(
+    page.getByRole("heading", { name: "E2Eプレスの推移" }),
+  ).toBeVisible();
+  await expect(page.getByLabel("種目")).toHaveValue("e2e-exercise");
   await expect(page.getByText("重量とREP", { exact: true })).toBeVisible();
 });
 
@@ -443,6 +457,19 @@ test("runs the SP workout flow through completion", async ({
   await page.getByRole("link", { name: "履歴" }).first().click();
   await page.locator('a[href^="/history/"]:visible').click();
   await expect(page.getByText("7.5h", { exact: true })).toBeVisible();
+  await page.goto("/progress");
+  await expect(
+    page.getByRole("heading", { name: "種目別の進捗" }),
+  ).toBeVisible();
+  await page.getByRole("heading", { name: "E2Eプレス" }).locator("..").click();
+  await expect(
+    page.getByRole("heading", { name: "E2Eプレスの推移" }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
 });
 
 test("sets up a DAY menu on SP", async ({ context, page }, testInfo) => {

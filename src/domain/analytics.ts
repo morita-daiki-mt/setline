@@ -146,9 +146,10 @@ export function analyticsSets(sets: readonly AnalyticsSet[]) {
 function representativePoints(sets: readonly AnalyticsSet[]) {
   const bySession = new Map<string, AnalyticsSet>();
   for (const set of sets) {
-    const current = bySession.get(set.sessionId);
+    const key = `${set.sessionId}:${set.exerciseId}`;
+    const current = bySession.get(key);
     if (!current || compareRepresentative(set, current) < 0) {
-      bySession.set(set.sessionId, set);
+      bySession.set(key, set);
     }
   }
   return [...bySession.values()]

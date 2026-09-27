@@ -1,6 +1,6 @@
 import { Button } from "@heroui/react";
 import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { overlaySeriesSegments } from "#/domain/analytics";
 import { unwrapServerResponse } from "#/lib/server-response";
 import { getAnalytics } from "#/server/analytics-functions";
@@ -48,6 +48,16 @@ function formatDate(timestamp: number) {
     dateStyle: "medium",
     timeZone: "Asia/Tokyo",
   }).format(timestamp);
+}
+
+function performanceLabel(point: {
+  weightMode: string;
+  weightKg: number;
+  rep: number;
+}) {
+  if (point.weightMode === "bodyweight") return `${point.rep}REP`;
+  const prefix = point.weightMode === "assistance" ? "補助 " : "";
+  return `${prefix}${point.weightKg}kg × ${point.rep}REP`;
 }
 
 function Chart({
@@ -302,6 +312,13 @@ function ProgressPage() {
   const [exerciseId, setExerciseId] = useState(search.exerciseId ?? "");
   const [cycleIds, setCycleIds] = useState(search.cycleIds);
 
+  useEffect(() => {
+    setFrom(search.from ?? "");
+    setTo(search.to ?? "");
+    setExerciseId(search.exerciseId ?? "");
+    setCycleIds(search.cycleIds);
+  }, [search.from, search.to, search.exerciseId, search.cycleIds]);
+
   if (offline || !analytics) {
     return (
       <section className="mx-auto flex w-full max-w-5xl flex-col gap-5">
@@ -351,12 +368,6 @@ function ProgressPage() {
     value: point.rep,
     label: `${point.isPr ? "PR" : point.isBaseline ? "基準" : ""} / ${point.weightKg}kg`,
   }));
-  const bodyWeight = analytics.charts.bodyWeight.map((point) => ({
-    id: point.sessionId,
-    startedAt: point.startedAt,
-    value: point.weightKg,
-    label: "",
-  }));
   const overlay = analytics.charts.overlay.map((point) => ({
     id: point.id,
     sessionId: point.sessionId,
@@ -367,11 +378,22 @@ function ProgressPage() {
     value: point.weightKg,
     rep: point.rep,
   }));
+  const selectedExercise = analytics.exercises.find(
+    (exercise) => exercise.id === search.exerciseId,
+  );
+  const pointsByExercise = Map.groupBy(
+    analytics.charts.weightRep,
+    (point) => point.exerciseId,
+  );
+  const e1rmByExercise = Map.groupBy(
+    analytics.charts.e1rm,
+    (point) => point.exerciseId,
+  );
 
   return (
     <section className="mx-auto flex w-full max-w-6xl flex-col gap-6">
       <header>
-        <p className="text-sm text-[var(--muted)]">記録の推移</p>
+        <p className="text-sm text-[var(--muted)]">種目ごとの記録</p>
         <h1 className="mt-1 text-3xl font-semibold tracking-tight">進捗</h1>
       </header>
 
@@ -404,7 +426,7 @@ function ProgressPage() {
             value={exerciseId}
             onChange={(event) => setExerciseId(event.target.value)}
           >
-            <option value="">体重のみ</option>
+            <option value="">すべての種目</option>
             {analytics.exercises.map((exercise) => (
               <option key={exercise.id} value={exercise.id}>
                 {exercise.name}
@@ -444,20 +466,75 @@ function ProgressPage() {
       <p className="text-sm text-[var(--muted)]">
         {analytics.from}〜{analytics.to}。{analytics.rules.e1rm}
       </p>
-      <div className="grid gap-4 xl:grid-cols-2">
-        {exerciseId ? (
+      {!selectedExercise ? (
+        <section>
+          <h2 className="mb-3 text-lg font-semibold">種目別の進捗</h2>
+          {analytics.exercises.length === 0 ? (
+            <p className="text-sm text-[var(--muted)]">種目がありません。</p>
+          ) : (
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              {analytics.exercises.map((exercise) => {
+                const points = pointsByExercise.get(exercise.id) ?? [];
+                const first = points[0];
+                const latest = points.at(-1);
+                const estimates = e1rmByExercise.get(exercise.id) ?? [];
+                const change =
+                  estimates.length > 1
+                    ? (estimates.at(-1)?.e1rmKg ?? 0) - estimates[0].e1rmKg
+                    : null;
+                return (
+                  <Link
+                    key={exercise.id}
+                    to="/progress"
+                    search={{
+                      from: search.from,
+                      to: search.to,
+                      exerciseId: exercise.id,
+                      cycleIds: search.cycleIds,
+                    }}
+                    className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-4 hover:border-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+                  >
+                    <h3 className="font-semibold">{exercise.name}</h3>
+                    {first && latest ? (
+                      <>
+                        <p className="mt-3 text-sm text-[var(--muted)]">
+                          初回 {formatDate(first.startedAt)}：
+                          {performanceLabel(first)}
+                        </p>
+                        <p className="mt-1 font-medium">
+                          直近 {formatDate(latest.startedAt)}：
+                          {performanceLabel(latest)}
+                        </p>
+                        {change !== null ? (
+                          <p className="mt-2 text-sm text-[var(--accent)]">
+                            推定1RM {change >= 0 ? "+" : ""}
+                            {change.toFixed(1)}kg
+                          </p>
+                        ) : null}
+                      </>
+                    ) : (
+                      <p className="mt-3 text-sm text-[var(--muted)]">
+                        この期間の記録はありません。
+                      </p>
+                    )}
+                  </Link>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      ) : (
+        <div className="grid gap-4 xl:grid-cols-2">
+          <h2 className="text-xl font-semibold xl:col-span-2">
+            {selectedExercise.name}の推移
+          </h2>
           <Chart title="重量とREP" points={weightRep} valueLabel="kg" />
-        ) : null}
-        {exerciseId ? (
           <Chart title="e1RM" points={e1rm} valueLabel="kg" />
-        ) : null}
-        {exerciseId ? (
           <Chart title="REP PR" points={repPr} valueLabel="REP" />
-        ) : null}
-        {exerciseId ? <OverlayChart points={overlay} /> : null}
-        <Chart title="体重" points={bodyWeight} valueLabel="kg" />
-      </div>
-      {exerciseId && analytics.charts.sameRpe.length > 0 ? (
+          <OverlayChart points={overlay} />
+        </div>
+      )}
+      {selectedExercise && analytics.charts.sameRpe.length > 0 ? (
         <section className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5">
           <h2 className="font-medium">同RPE比較</h2>
           <div className="mt-3 overflow-x-auto">
