@@ -1,6 +1,32 @@
 import { execFileSync } from "node:child_process";
-import { expect, type Route, test } from "@playwright/test";
+import {
+  expect,
+  type Locator,
+  type Page,
+  type Route,
+  test,
+} from "@playwright/test";
 import { useWorkoutFixture } from "./support/auth";
+
+async function selectNumber(page: Page, label: string, value: string) {
+  const list = page.getByRole("listbox", { name: label });
+  await list.getByRole("option", { name: value, exact: true }).click();
+  await expect(
+    list.getByRole("option", { name: value, exact: true }),
+  ).toHaveAttribute("aria-selected", "true");
+}
+
+async function selectPopupNumber(
+  page: Page,
+  label: string,
+  value: string,
+  root: Locator = page.locator("body"),
+) {
+  await root.getByRole("button", { name: new RegExp(`^${label}:`) }).click();
+  const dialog = page.getByRole("dialog", { name: `${label}を選択` });
+  await dialog.getByRole("option", { name: value, exact: true }).click();
+  await dialog.getByRole("button", { name: "完了" }).click();
+}
 
 test("keeps workout controls keyboard reachable at 320px", async ({
   context,
@@ -206,18 +232,40 @@ test("edits a history record and opens progress", async ({
   await page.getByRole("link", { name: "履歴" }).first().click();
   await page.locator('a[href^="/history/"]:visible').click();
   await page.getByRole("button", { name: "編集" }).click();
+  const condition = page
+    .getByRole("heading", { name: "コンディション" })
+    .locator("..");
+  await condition.getByRole("button", { name: /^体重:/ }).click();
+  const emptyWeightDialog = page.getByRole("dialog", { name: "体重を選択" });
+  await expect(
+    emptyWeightDialog.getByRole("option", { name: "未入力", selected: true }),
+  ).toBeVisible();
+  await emptyWeightDialog.getByRole("button", { name: "完了" }).click();
+  await selectPopupNumber(page, "体重", "70.0kg", condition);
+  await condition.getByRole("button", { name: /^体重:/ }).click();
+  await page
+    .getByRole("dialog", { name: "体重を選択" })
+    .getByRole("option", { name: "未入力" })
+    .click();
+  await page
+    .getByRole("dialog", { name: "体重を選択" })
+    .getByRole("button", { name: "完了" })
+    .click();
   const firstExercise = page.locator("article").first();
   const workRow = firstExercise
     .locator("tbody tr")
     .filter({ hasText: "ワーク" })
     .first();
-  await workRow.locator("select").nth(0).selectOption("8");
-  await workRow.locator("select").nth(1).selectOption("completed");
-  await workRow.locator("input[type=number]").nth(0).fill("20");
-  await workRow.locator("input[type=number]").nth(1).fill("8");
+  await workRow.locator("select").first().selectOption("completed");
+  await selectPopupNumber(page, "重量", "20.0kg", workRow);
+  await selectPopupNumber(page, "REP", "8", workRow);
+  await selectPopupNumber(page, "RPE", "8", workRow);
   await page.getByLabel("クイックレビュー").fill("編集済み");
   await page.getByRole("button", { name: "保存" }).click();
   await expect(page.getByText("編集済み", { exact: true })).toBeVisible();
+  await expect(
+    condition.getByText("未入力", { exact: true }).first(),
+  ).toBeVisible();
 
   await page.getByRole("link", { name: "進捗" }).first().click();
   await expect(
@@ -307,7 +355,39 @@ test("runs the SP workout flow through completion", async ({
   test.setTimeout(60_000);
   await useWorkoutFixture(context, testInfo);
   await page.goto("/");
+  await page.evaluate(() => {
+    localStorage.setItem(
+      "setline-readiness-e2e-owner",
+      JSON.stringify({ bodyWeight: "69", sleepHours: "8" }),
+    );
+  });
+  await page.reload();
   await page.waitForLoadState("networkidle");
+  await expect
+    .poll(() =>
+      page.evaluate(() => localStorage.getItem("setline-readiness-e2e-owner")),
+    )
+    .toContain('"bodyWeight":"69"');
+  const bodyWeightList = page.getByRole("listbox", { name: "体重" });
+  await expect(
+    bodyWeightList.getByRole("option", { selected: true }),
+  ).toHaveText("69.0kg");
+  await expect
+    .poll(() => bodyWeightList.evaluate((element) => element.scrollTop))
+    .toBe(78 * 48);
+  await expect(
+    page
+      .getByRole("listbox", { name: "睡眠時間" })
+      .getByRole("option", { selected: true }),
+  ).toHaveText("8.0h");
+  await bodyWeightList.evaluate((element) => {
+    element.scrollTop += 48;
+  });
+  await expect(
+    bodyWeightList.getByRole("option", { selected: true }),
+  ).toHaveText("69.5kg");
+  await selectNumber(page, "睡眠時間", "7.5h");
+  await selectNumber(page, "倦怠度", "4");
   await page.getByRole("button", { name: /START/ }).click();
   await expect(
     page.getByRole("heading", { name: "今から行う種目" }),
@@ -329,12 +409,26 @@ test("runs the SP workout flow through completion", async ({
   }
   await expect(page.getByRole("button", { name: "REST" })).toBeVisible();
   await page.getByText("重量・REP・RPEを調整").click();
-  await page.getByRole("combobox", { name: "RPE" }).selectOption("8");
+  const weightTrigger = page.getByRole("button", { name: /^重量:/ });
+  const originalWeight = await weightTrigger.textContent();
+  await weightTrigger.focus();
+  await page.keyboard.press("Enter");
+  const weightDialog = page.getByRole("dialog", { name: "重量を選択" });
+  const weightList = weightDialog.getByRole("listbox", { name: "重量" });
+  await expect(weightList).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(
+    weightList.getByRole("option", { selected: true }),
+  ).not.toHaveText(originalWeight ?? "");
+  await page.keyboard.press("Escape");
+  await expect(weightTrigger).toBeFocused();
+  await expect(weightTrigger).toHaveText(originalWeight ?? "");
+  await selectNumber(page, "RPE", "8");
   await page.getByRole("button", { name: "REST" }).click();
   await expect(
     page.getByRole("heading", { name: "セット実績と次の種目" }),
   ).toBeVisible();
-  await page.getByRole("combobox", { name: "REP" }).selectOption("6");
+  await selectNumber(page, "REP", "6");
   await page.getByRole("button", { name: "結果を保存" }).click();
   await page.getByRole("button", { name: "トレーニングを完了" }).click();
   await expect(
@@ -348,7 +442,7 @@ test("runs the SP workout flow through completion", async ({
   await page.locator("header summary").click();
   await page.getByRole("link", { name: "履歴" }).first().click();
   await page.locator('a[href^="/history/"]:visible').click();
-  await expect(page.getByText("7h", { exact: true })).toBeVisible();
+  await expect(page.getByText("7.5h", { exact: true })).toBeVisible();
 });
 
 test("sets up a DAY menu on SP", async ({ context, page }, testInfo) => {
@@ -649,8 +743,8 @@ test("edits REP and RPE during SP rest", async ({
   await expect(
     page.getByRole("complementary", { name: "休憩タイマー" }),
   ).toBeVisible();
-  await page.getByRole("combobox", { name: "REP" }).selectOption("7");
-  await page.getByRole("combobox", { name: "RPE" }).selectOption("7");
+  await selectNumber(page, "REP", "7");
+  await selectNumber(page, "RPE", "7");
   await page.getByRole("button", { name: "結果を保存" }).click();
   await expect(page.getByText("7 REP / RPE 7")).toBeVisible();
   await expect(

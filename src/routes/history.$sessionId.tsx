@@ -1,6 +1,7 @@
 import { Button } from "@heroui/react";
 import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { useState } from "react";
+import { NumberWheel, numberValues } from "#/components/number-wheel";
 import { skipReasons } from "#/domain/workouts";
 import { unwrapServerResponse } from "#/lib/server-response";
 import {
@@ -47,6 +48,13 @@ const skipLabels = {
   equipment: "器具",
   other: "その他",
 } as const;
+const historyBodyWeightValues = ["", ...numberValues(30, 200, 0.1)];
+const historyWeightValues = ["", ...numberValues(0, 300, 0.5)];
+const historySleepValues = ["", ...numberValues(0, 24, 0.5)];
+const historyRepValues = ["", ...numberValues(0, 100, 1)];
+const historySleepScoreValues = ["", ...numberValues(1, 5, 1)];
+const historyFatigueValues = ["", ...numberValues(1, 10, 1)];
+const historyRpeValues = ["", "6", "7", "8", "9", "9.5", "10"];
 
 type DraftSet = UpdateHistoryInput["sets"][number];
 type HistoryDetailData = NonNullable<
@@ -356,53 +364,47 @@ function HistoryDetail() {
           <h2 className="font-medium">コンディション</h2>
           {editing ? (
             <div className="mt-3 grid gap-3 text-sm">
-              <label className="grid gap-1">
+              <div className="grid gap-1">
                 体重（kg）
-                <input
-                  className={inputClass}
-                  type="number"
-                  min="0"
-                  step="0.001"
+                <NumberWheel
+                  label="体重"
                   value={bodyWeight}
-                  onChange={(event) => setBodyWeight(event.target.value)}
+                  values={historyBodyWeightValues}
+                  onChange={setBodyWeight}
+                  unit="kg"
+                  directInput={{ min: 0, max: 1000, step: 0.001 }}
                 />
-              </label>
-              <label className="grid gap-1">
+              </div>
+              <div className="grid gap-1">
                 睡眠時間（h）
-                <input
-                  className={inputClass}
-                  type="number"
-                  min="0"
-                  max="24"
-                  step="0.5"
+                <NumberWheel
+                  label="睡眠時間"
                   value={sleepHours}
-                  onChange={(event) => setSleepHours(event.target.value)}
+                  values={historySleepValues}
+                  onChange={setSleepHours}
+                  unit="h"
                 />
-              </label>
+              </div>
               {history.readiness?.sleep != null ? (
-                <label className="grid gap-1">
+                <div className="grid gap-1">
                   睡眠評価（旧記録・1〜5）
-                  <input
-                    className={inputClass}
-                    type="number"
-                    min="1"
-                    max="5"
+                  <NumberWheel
+                    label="睡眠評価"
                     value={sleep}
-                    onChange={(event) => setSleep(event.target.value)}
+                    values={historySleepScoreValues}
+                    onChange={setSleep}
                   />
-                </label>
+                </div>
               ) : null}
-              <label className="grid gap-1">
+              <div className="grid gap-1">
                 疲労（1〜10）
-                <input
-                  className={inputClass}
-                  type="number"
-                  min="1"
-                  max="10"
+                <NumberWheel
+                  label="疲労"
                   value={fatigue}
-                  onChange={(event) => setFatigue(event.target.value)}
+                  values={historyFatigueValues}
+                  onChange={setFatigue}
                 />
-              </label>
+              </div>
             </div>
           ) : (
             <dl className="mt-3 grid gap-2 text-sm text-[var(--muted)]">
@@ -547,15 +549,15 @@ function HistoryDetail() {
                             {set.orderIndex + 1}
                           </td>
                           <td className="px-2 py-2">
-                            <input
-                              className={smallInputClass}
-                              type="number"
-                              min="0"
-                              step="0.001"
-                              value={draft.weightKg ?? ""}
-                              onChange={(event) =>
+                            <NumberWheel
+                              label="重量"
+                              value={String(draft.weightKg ?? "")}
+                              values={historyWeightValues}
+                              unit="kg"
+                              directInput={{ min: 0, max: 1000, step: 0.001 }}
+                              onChange={(value) =>
                                 changeSet(set.id, {
-                                  weightKg: numberOrNull(event.target.value),
+                                  weightKg: numberOrNull(value),
                                 })
                               }
                             />
@@ -563,45 +565,35 @@ function HistoryDetail() {
                           <td className="px-2 py-2">
                             {unilateral ? (
                               <div className="grid gap-1">
-                                <input
-                                  className={smallInputClass}
-                                  aria-label="左REP"
-                                  type="number"
-                                  min="0"
-                                  max="100"
-                                  value={draft.leftRep ?? ""}
-                                  onChange={(event) =>
+                                <NumberWheel
+                                  label="左REP"
+                                  value={String(draft.leftRep ?? "")}
+                                  values={historyRepValues}
+                                  onChange={(value) =>
                                     changeSet(set.id, {
-                                      leftRep: numberOrNull(event.target.value),
+                                      leftRep: numberOrNull(value),
                                     })
                                   }
                                 />
-                                <input
-                                  className={smallInputClass}
-                                  aria-label="右REP"
-                                  type="number"
-                                  min="0"
-                                  max="100"
-                                  value={draft.rightRep ?? ""}
-                                  onChange={(event) =>
+                                <NumberWheel
+                                  label="右REP"
+                                  value={String(draft.rightRep ?? "")}
+                                  values={historyRepValues}
+                                  onChange={(value) =>
                                     changeSet(set.id, {
-                                      rightRep: numberOrNull(
-                                        event.target.value,
-                                      ),
+                                      rightRep: numberOrNull(value),
                                     })
                                   }
                                 />
                               </div>
                             ) : (
-                              <input
-                                className={smallInputClass}
-                                type="number"
-                                min="0"
-                                max="100"
-                                value={draft.rep ?? ""}
-                                onChange={(event) =>
+                              <NumberWheel
+                                label="REP"
+                                value={String(draft.rep ?? "")}
+                                values={historyRepValues}
+                                onChange={(value) =>
                                   changeSet(set.id, {
-                                    rep: numberOrNull(event.target.value),
+                                    rep: numberOrNull(value),
                                   })
                                 }
                               />
@@ -609,22 +601,14 @@ function HistoryDetail() {
                           </td>
                           <td className="px-2 py-2">
                             {set.kind === "work" ? (
-                              <select
-                                className={smallInputClass}
-                                value={draft.rpe ?? ""}
-                                onChange={(event) =>
-                                  changeSet(set.id, {
-                                    rpe: rpeOrNull(event.target.value),
-                                  })
+                              <NumberWheel
+                                label="RPE"
+                                value={String(draft.rpe ?? "")}
+                                values={historyRpeValues}
+                                onChange={(value) =>
+                                  changeSet(set.id, { rpe: rpeOrNull(value) })
                                 }
-                              >
-                                <option value="">未入力</option>
-                                {[6, 7, 8, 9, 9.5, 10].map((rpe) => (
-                                  <option key={rpe} value={rpe}>
-                                    {rpe}
-                                  </option>
-                                ))}
-                              </select>
+                              />
                             ) : (
                               "－"
                             )}

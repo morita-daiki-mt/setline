@@ -38,6 +38,62 @@ body {
   outline-offset: 3px;
 }
 
+.number-wheel-frame {
+  position: relative;
+  height: 240px;
+  overflow: hidden;
+}
+
+.number-wheel-selection {
+  position: absolute;
+  top: 96px;
+  right: 0;
+  left: 0;
+  height: 48px;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  pointer-events: none;
+}
+
+.number-wheel-list {
+  height: 240px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-snap-type: y mandatory;
+  scrollbar-width: none;
+  padding-block: 96px;
+}
+
+.number-wheel-list::-webkit-scrollbar {
+  display: none;
+}
+
+.number-wheel-option {
+  display: block;
+  width: 100%;
+  height: 48px;
+  scroll-snap-align: center;
+  color: var(--foreground);
+  font-size: 1.4rem;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.number-wheel-compact,
+.number-wheel-compact .number-wheel-list {
+  height: 144px;
+}
+
+.number-wheel-compact .number-wheel-list {
+  padding-block: 48px;
+}
+
+.number-wheel-compact .number-wheel-selection {
+  top: 48px;
+}
+
 .sp-primary-button {
   min-height: 4rem;
   width: 100%;

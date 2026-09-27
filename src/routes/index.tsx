@@ -1,6 +1,7 @@
 import { Button } from "@heroui/react";
 import { createFileRoute, redirect, useRouter } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
+import { NumberWheel, numberValues } from "#/components/number-wheel";
 import { WorkoutToday } from "#/components/workout";
 import { targetAfterExerciseChange, weightModes } from "#/domain/cycles";
 import { unwrapServerResponse } from "#/lib/server-response";
@@ -97,6 +98,25 @@ type Draft = Awaited<ReturnType<typeof createCycleDraft>>;
 type WeekOneMenu = NonNullable<Awaited<ReturnType<typeof getWeekOneMenu>>>;
 type Exercise = Draft["exercises"][number];
 type Program = NonNullable<Draft["program"]>;
+const setCountValues = numberValues(1, 50, 1);
+const repRangeValues = numberValues(1, 100, 1);
+const incrementValues = [
+  "0.001",
+  "0.005",
+  "0.01",
+  "0.1",
+  "0.25",
+  "0.5",
+  "1",
+  "1.25",
+  "2.5",
+  "5",
+  "10",
+  "20",
+  "25",
+  "50",
+  "100",
+];
 
 type TargetInput = {
   weightKg: string;
@@ -377,17 +397,17 @@ function ExerciseForm({
             ))}
           </select>
         </label>
-        <label className="grid gap-2 text-sm">
+        <div className="grid gap-2 text-sm">
           最小刻み（kg）
-          <input
-            className={inputClass}
-            type="number"
-            min="0.001"
-            step="0.001"
+          <NumberWheel
+            label="最小刻み"
             value={minIncrementKg}
-            onChange={(event) => setMinIncrementKg(event.target.value)}
+            values={incrementValues}
+            onChange={setMinIncrementKg}
+            unit="kg"
+            directInput={{ min: 0.001, max: 100, step: 0.001 }}
           />
-        </label>
+        </div>
         <label className="grid gap-2 text-sm sm:col-span-2">
           メモ
           <textarea
@@ -535,36 +555,33 @@ function ProgramForm({
             onChange={(event) => setSlotName(event.target.value)}
           />
         </label>
-        <label className="grid gap-2 text-sm">
+        <div className="grid gap-2 text-sm">
           セット数
-          <input
-            className={inputClass}
-            type="number"
-            min="1"
+          <NumberWheel
+            label="セット数"
             value={setCount}
-            onChange={(event) => setSetCount(event.target.value)}
+            values={setCountValues}
+            onChange={setSetCount}
           />
-        </label>
-        <label className="grid gap-2 text-sm">
+        </div>
+        <div className="grid gap-2 text-sm">
           REP下限
-          <input
-            className={inputClass}
-            type="number"
-            min="1"
+          <NumberWheel
+            label="REP下限"
             value={repMin}
-            onChange={(event) => setRepMin(event.target.value)}
+            values={repRangeValues}
+            onChange={setRepMin}
           />
-        </label>
-        <label className="grid gap-2 text-sm">
+        </div>
+        <div className="grid gap-2 text-sm">
           REP上限
-          <input
-            className={inputClass}
-            type="number"
-            min="1"
+          <NumberWheel
+            label="REP上限"
             value={repMax}
-            onChange={(event) => setRepMax(event.target.value)}
+            values={repRangeValues}
+            onChange={setRepMax}
           />
-        </label>
+        </div>
       </div>
       <p className="mt-4 text-sm">この枠の選択候補</p>
       <div className="mt-2 grid gap-2">

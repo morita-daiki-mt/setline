@@ -6,7 +6,8 @@ import {
   IconPlayerPause,
   IconPlayerPlay,
 } from "@tabler/icons-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { NumberWheel, numberValues } from "#/components/number-wheel";
 import { recommendationReasonText } from "#/domain/recommendation";
 import { rpeValues, skipReasons } from "#/domain/workouts";
 import { unwrapServerResponse } from "#/lib/server-response";
@@ -28,6 +29,11 @@ const skipLabels = {
   other: "その他",
 } as const;
 const repOptions = Array.from({ length: 101 }, (_, value) => value);
+const repValues = repOptions.map(String);
+const bodyWeightValues = numberValues(30, 200, 0.5);
+const sleepHourValues = numberValues(0, 24, 0.5);
+const fatigueValues = numberValues(1, 10, 1);
+const rpeOptions = rpeValues.map(String);
 
 let restAudioContext: AudioContext | null = null;
 
@@ -104,6 +110,7 @@ function WorkoutStart({
   const [mobileBodyWeight, setMobileBodyWeight] = useState("");
   const [sleepHours, setSleepHours] = useState("");
   const [mobileFatigue, setMobileFatigue] = useState("5");
+  const [readinessLoaded, setReadinessLoaded] = useState(false);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [showCompletion, setShowCompletion] = useState(false);
@@ -123,10 +130,22 @@ function WorkoutStart({
         bodyWeight?: string;
         sleepHours?: string;
       };
-      if (values.bodyWeight) setMobileBodyWeight(values.bodyWeight);
-      if (values.sleepHours) setSleepHours(values.sleepHours);
+      const previousWeight = values.bodyWeight
+        ? bodyWeightValues.find(
+            (option) => Number(option) === Number(values.bodyWeight),
+          )
+        : null;
+      const previousSleep = values.sleepHours
+        ? sleepHourValues.find(
+            (option) => Number(option) === Number(values.sleepHours),
+          )
+        : null;
+      if (previousWeight) setMobileBodyWeight(previousWeight);
+      if (previousSleep) setSleepHours(previousSleep);
     } catch {
       // Ignore an invalid local preference and use the visible defaults.
+    } finally {
+      setReadinessLoaded(true);
     }
   }, [ownerId]);
 
@@ -234,60 +253,48 @@ function WorkoutStart({
         <button
           className="sp-timer-ring sp-timer-start"
           type="button"
-          disabled={!dayId || saving}
+          disabled={!dayId || saving || !readinessLoaded}
           onClick={start}
         >
           START
           <small>トレーニングを始める</small>
         </button>
-        <div className="grid grid-cols-3 gap-2 border-t border-[var(--border)] pt-5">
-          <label className="grid gap-1 text-center text-xs">
-            体重 (kg)
-            <select
-              className={inputClass}
-              value={mobileBodyWeight || "68.5"}
-              onChange={(event) => setMobileBodyWeight(event.target.value)}
-            >
-              {Array.from({ length: 341 }, (_, index) => 30 + index * 0.5).map(
-                (value) => (
-                  <option key={value} value={value}>
-                    {value.toFixed(1)}
-                  </option>
-                ),
-              )}
-            </select>
-          </label>
-          <label className="grid gap-1 text-center text-xs">
-            睡眠 (h)
-            <select
-              className={inputClass}
-              value={sleepHours || "7.0"}
-              onChange={(event) => setSleepHours(event.target.value)}
-            >
-              {Array.from({ length: 49 }, (_, index) => index * 0.5).map(
-                (value) => (
-                  <option key={value} value={value}>
-                    {value.toFixed(1)}
-                  </option>
-                ),
-              )}
-            </select>
-          </label>
-          <label className="grid gap-1 text-center text-xs">
-            倦怠度
-            <select
-              className={inputClass}
-              value={mobileFatigue}
-              onChange={(event) => setMobileFatigue(event.target.value)}
-            >
-              {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((value) => (
-                <option key={value} value={value}>
-                  {value}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
+        {readinessLoaded ? (
+          <div className="grid grid-cols-3 gap-2 border-t border-[var(--border)] pt-5">
+            <div className="grid gap-1 text-center text-xs">
+              体重 (kg)
+              <NumberWheel
+                inline
+                label="体重"
+                value={mobileBodyWeight || "68.5"}
+                values={bodyWeightValues}
+                onChange={setMobileBodyWeight}
+                unit="kg"
+              />
+            </div>
+            <div className="grid gap-1 text-center text-xs">
+              睡眠 (h)
+              <NumberWheel
+                inline
+                label="睡眠時間"
+                value={sleepHours || "7.0"}
+                values={sleepHourValues}
+                onChange={setSleepHours}
+                unit="h"
+              />
+            </div>
+            <div className="grid gap-1 text-center text-xs">
+              倦怠度
+              <NumberWheel
+                inline
+                label="倦怠度"
+                value={mobileFatigue}
+                values={fatigueValues}
+                onChange={setMobileFatigue}
+              />
+            </div>
+          </div>
+        ) : null}
         {error ? (
           <p className="text-sm text-[var(--danger)]" role="alert">
             {error}
@@ -936,6 +943,17 @@ function SetEditor({
     set.rpe ?? set.targetRpe ?? 7,
   );
   const unilateral = exercise.exercise.weightMode === "unilateral";
+  const weightStep = exercise.exercise.minIncrementGrams / 1000;
+  const weightStart =
+    weightStep < 0.25 ? Math.max(0, Number(weight) - weightStep * 500) : 0;
+  const weightEnd =
+    weightStep < 0.25
+      ? Math.min(1000, Number(weight) + weightStep * 500)
+      : Math.min(1000, Math.max(300, Number(weight) + 50));
+  const weightValues = useMemo(
+    () => numberValues(weightStart, weightEnd, weightStep),
+    [weightStart, weightEnd, weightStep],
+  );
 
   async function save(
     action: "complete" | "skip" | "undo" | "edit",
@@ -983,70 +1001,66 @@ function SetEditor({
         disabled={disabled || busy}
       >
         <legend className="sr-only">このセットの結果を修正</legend>
-        <label className="grid gap-1 text-sm">
+        <div className="grid gap-1 text-sm">
           重量 kg
-          <input
-            className={inputClass}
-            type="number"
-            min="0"
-            step={exercise.exercise.minIncrementGrams / 1000}
+          <NumberWheel
+            label="重量"
             value={weight}
-            onChange={(event) => setWeight(event.target.value)}
+            values={weightValues}
+            onChange={setWeight}
+            unit="kg"
+            directInput={
+              weightStep < 0.25
+                ? { min: 0, max: 1000, step: weightStep }
+                : undefined
+            }
           />
-        </label>
+        </div>
         {unilateral ? (
           <>
-            <label className="grid gap-1 text-sm">
+            <div className="grid gap-1 text-sm">
               左REP
-              <input
-                className={inputClass}
-                type="number"
-                min="0"
+              <NumberWheel
+                inline
+                label="左REP"
                 value={leftRep}
-                onChange={(event) => setLeftRep(event.target.value)}
+                values={repValues}
+                onChange={setLeftRep}
               />
-            </label>
-            <label className="grid gap-1 text-sm">
+            </div>
+            <div className="grid gap-1 text-sm">
               右REP
-              <input
-                className={inputClass}
-                type="number"
-                min="0"
+              <NumberWheel
+                inline
+                label="右REP"
                 value={rightRep}
-                onChange={(event) => setRightRep(event.target.value)}
+                values={repValues}
+                onChange={setRightRep}
               />
-            </label>
+            </div>
           </>
         ) : (
-          <label className="grid gap-1 text-sm">
+          <div className="grid gap-1 text-sm">
             REP
-            <select
-              className={inputClass}
+            <NumberWheel
+              inline
+              label="REP"
               value={rep}
-              onChange={(event) => setRep(event.target.value)}
-            >
-              {repOptions.map((value) => (
-                <option key={value} value={value}>
-                  {value}
-                </option>
-              ))}
-            </select>
-          </label>
+              values={repValues}
+              onChange={setRep}
+            />
+          </div>
         )}
-        <label className="grid gap-1 text-sm">
+        <div className="grid gap-1 text-sm">
           RPE
-          <select
-            className={inputClass}
-            value={selectedRpe}
-            onChange={(event) => setSelectedRpe(Number(event.target.value))}
-          >
-            {rpeValues.map((value) => (
-              <option key={value} value={value}>
-                {value}
-              </option>
-            ))}
-          </select>
-        </label>
+          <NumberWheel
+            inline
+            label="RPE"
+            value={String(selectedRpe)}
+            values={rpeOptions}
+            onChange={(value) => setSelectedRpe(Number(value))}
+          />
+        </div>
         <button
           className="col-span-2 min-h-11 rounded-xl border border-[var(--border)]"
           type="button"
@@ -1117,78 +1131,66 @@ function SetEditor({
         <details className="mt-4 rounded-xl border border-[var(--border)] p-3 text-sm">
           <summary className="cursor-pointer">重量・REP・RPEを調整</summary>
           <div className="mt-4 grid grid-cols-2 gap-3">
-            <label className="grid gap-1">
+            <div className="grid gap-1">
               重量 kg
-              <input
-                className={inputClass}
-                type="number"
-                min="0"
-                step={exercise.exercise.minIncrementGrams / 1000}
+              <NumberWheel
+                label="重量"
                 value={weight}
-                onChange={(event) => setWeight(event.target.value)}
+                values={weightValues}
+                onChange={setWeight}
+                unit="kg"
+                directInput={
+                  weightStep < 0.25
+                    ? { min: 0, max: 1000, step: weightStep }
+                    : undefined
+                }
               />
-            </label>
+            </div>
             {unilateral ? (
               <>
-                <label className="grid gap-1">
+                <div className="grid gap-1">
                   左REP
-                  <select
-                    className={inputClass}
+                  <NumberWheel
+                    inline
+                    label="左REP"
                     value={leftRep}
-                    onChange={(event) => setLeftRep(event.target.value)}
-                  >
-                    {repOptions.map((value) => (
-                      <option key={value} value={value}>
-                        {value}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="grid gap-1">
+                    values={repValues}
+                    onChange={setLeftRep}
+                  />
+                </div>
+                <div className="grid gap-1">
                   右REP
-                  <select
-                    className={inputClass}
+                  <NumberWheel
+                    inline
+                    label="右REP"
                     value={rightRep}
-                    onChange={(event) => setRightRep(event.target.value)}
-                  >
-                    {repOptions.map((value) => (
-                      <option key={value} value={value}>
-                        {value}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    values={repValues}
+                    onChange={setRightRep}
+                  />
+                </div>
               </>
             ) : (
-              <label className="grid gap-1">
+              <div className="grid gap-1">
                 REP
-                <select
-                  className={inputClass}
+                <NumberWheel
+                  inline
+                  label="REP"
                   value={rep}
-                  onChange={(event) => setRep(event.target.value)}
-                >
-                  {repOptions.map((value) => (
-                    <option key={value} value={value}>
-                      {value}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  values={repValues}
+                  onChange={setRep}
+                />
+              </div>
             )}
-            <label className="grid gap-1">
+            <div className="grid gap-1">
               RPE
-              <select
-                className={inputClass}
-                value={selectedRpe}
-                onChange={(event) => setSelectedRpe(Number(event.target.value))}
-              >
-                {rpeValues.map((value) => (
-                  <option key={value} value={value}>
-                    {value}
-                  </option>
-                ))}
-              </select>
-            </label>
+              <NumberWheel
+                inline
+                label="RPE"
+                value={String(selectedRpe)}
+                values={rpeOptions}
+                onChange={(value) => setSelectedRpe(Number(value))}
+              />
+            </div>
           </div>
         </details>
         <button
@@ -1266,51 +1268,100 @@ function SetEditor({
           mobile ? "grid grid-cols-2 gap-3" : "mt-2 grid gap-3 sm:grid-cols-3"
         }
       >
-        <label className="grid gap-1 text-sm">
+        <div className="grid gap-1 text-sm">
           重量（kg）
-          <input
-            className={inputClass}
-            type="number"
-            min="0"
-            step={exercise.exercise.minIncrementGrams / 1000}
-            value={weight}
-            onChange={(event) => setWeight(event.target.value)}
-          />
-        </label>
-        {unilateral ? (
-          <>
-            <label className="grid gap-1 text-sm">
-              左REP
-              <input
-                className={inputClass}
-                type="number"
-                min="0"
-                value={leftRep}
-                onChange={(event) => setLeftRep(event.target.value)}
-              />
-            </label>
-            <label className="grid gap-1 text-sm">
-              右REP
-              <input
-                className={inputClass}
-                type="number"
-                min="0"
-                value={rightRep}
-                onChange={(event) => setRightRep(event.target.value)}
-              />
-            </label>
-          </>
-        ) : (
-          <label className="grid gap-1 text-sm">
-            REP
+          {mobile ? (
+            <NumberWheel
+              label="重量"
+              value={weight}
+              values={weightValues}
+              onChange={setWeight}
+              unit="kg"
+              directInput={
+                weightStep < 0.25
+                  ? { min: 0, max: 1000, step: weightStep }
+                  : undefined
+              }
+            />
+          ) : (
             <input
+              aria-label="重量（kg）"
               className={inputClass}
               type="number"
               min="0"
-              value={rep}
-              onChange={(event) => setRep(event.target.value)}
+              step={weightStep}
+              value={weight}
+              onChange={(event) => setWeight(event.target.value)}
             />
-          </label>
+          )}
+        </div>
+        {unilateral ? (
+          <>
+            <div className="grid gap-1 text-sm">
+              左REP
+              {mobile ? (
+                <NumberWheel
+                  inline
+                  label="左REP"
+                  value={leftRep}
+                  values={repValues}
+                  onChange={setLeftRep}
+                />
+              ) : (
+                <input
+                  aria-label="左REP"
+                  className={inputClass}
+                  type="number"
+                  min="0"
+                  value={leftRep}
+                  onChange={(event) => setLeftRep(event.target.value)}
+                />
+              )}
+            </div>
+            <div className="grid gap-1 text-sm">
+              右REP
+              {mobile ? (
+                <NumberWheel
+                  inline
+                  label="右REP"
+                  value={rightRep}
+                  values={repValues}
+                  onChange={setRightRep}
+                />
+              ) : (
+                <input
+                  aria-label="右REP"
+                  className={inputClass}
+                  type="number"
+                  min="0"
+                  value={rightRep}
+                  onChange={(event) => setRightRep(event.target.value)}
+                />
+              )}
+            </div>
+          </>
+        ) : (
+          <div className="grid gap-1 text-sm">
+            REP
+            {mobile ? (
+              <NumberWheel
+                inline
+                label="REP"
+                value={rep}
+                values={repValues}
+                onChange={setRep}
+              />
+            ) : (
+              <input
+                aria-label="REP"
+                className={inputClass}
+                type="number"
+                min="0"
+                value={rep}
+                onChange={(event) => setRep(event.target.value)}
+              />
+            )}
+          </div>
         )}
       </div>
       {set.kind === "work" ? (
