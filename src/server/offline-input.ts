@@ -21,13 +21,19 @@ const mutationEnvelopeSchema = z
     clientMutationId: z.string().uuid(),
     deviceId: z.string().uuid(),
     entityType: z.enum(["workout", "set"]),
-    entityId: z.string().uuid(),
+    entityId: z.string().min(1).max(1000),
     operation: z.enum(["start-workout", "record-set", "update-workout"]),
     baseRevision: z.number().int().nonnegative(),
     occurredAt: z.string().datetime({ offset: true }),
     payload: z.unknown(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (mutation) =>
+      mutation.operation !== "start-workout" ||
+      z.string().uuid().safeParse(mutation.entityId).success,
+    { path: ["entityId"], message: "A new workout ID must be a UUID" },
+  );
 
 export const syncMutationsInputSchema = z
   .object({

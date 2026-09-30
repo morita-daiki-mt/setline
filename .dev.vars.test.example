@@ -1,6 +1,4 @@
 # Harmless values for local and CI browser tests. Never use them in production.
-BASIC_AUTH_USERNAME=test-only-user
-BASIC_AUTH_PASSWORD=test-only-password
 BETTER_AUTH_SECRET=test-only-secret-with-at-least-32-characters
 BETTER_AUTH_URL=http://localhost:3000
 GITHUB_CLIENT_ID=test-only-client-id

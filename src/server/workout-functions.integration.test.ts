@@ -2439,3 +2439,349 @@ describe("online workout session core", () => {
     });
   });
 });
+
+describe("adversarial review regressions", () => {
+  it.each([
+    ["partial", false],
+    ["partial", true],
+    ["complete", false],
+    ["complete", true],
+  ] as const)("releases a restored %s lease (other device: %s)", async (action, otherDevice) => {
+    const { db, DB } = fixture();
+    currentDb = db;
+    const { sessionId } = await startWorkoutForOwner(DB, "owner-a", {
+      dayId: "day-1",
+      readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
+    });
+    if (action === "complete") {
+      db.prepare(
+        "UPDATE set_log SET status = 'skipped', skipReason = 'time' WHERE sessionExerciseId IN (SELECT id FROM session_exercise WHERE sessionId = ?)",
+      ).run(sessionId);
+    }
+    await updateWorkoutForOwner(DB, "owner-a", {
+      sessionId,
+      action,
+      reason: "time",
+    });
+    const deviceId = crypto.randomUUID();
+    for (const action of ["cancel", "restore"] as const) {
+      const revision =
+        (await getWorkoutDashboardForOwner(DB, "owner-a")).recentSession
+          ?.revision ?? -1;
+      const response = await syncMutationsForOwner(DB, "owner-a", {
+        deviceId,
+        deviceName: "Review device",
+        mutations: [
+          {
+            clientMutationId: crypto.randomUUID(),
+            deviceId,
+            entityType: "workout",
+            entityId: sessionId,
+            operation: "update-workout",
+            baseRevision: revision,
+            occurredAt: new Date().toISOString(),
+            payload: { sessionId, action, note: "Review cancellation" },
+          },
+        ],
+      });
+      expect(response.results[0].status).toBe("applied");
+    }
+    const session = db
+      .prepare("SELECT status, revision FROM workout_session WHERE id = ?")
+      .get(sessionId);
+    const lease = db
+      .prepare(
+        "SELECT deviceId, revision FROM session_lease WHERE sessionId = ?",
+      )
+      .get(sessionId);
+    expect(session?.status).toBe(
+      action === "partial" ? "partially-completed" : "completed",
+    );
+    expect(lease).toBeUndefined();
+    await updateHistoryForOwner(DB, "owner-a", {
+      sessionId,
+      expectedRevision: Number(session?.revision),
+      sets: [],
+      review: { note: "Edit history" },
+    });
+    const retryDeviceId = otherDevice ? crypto.randomUUID() : deviceId;
+    const retry = await syncMutationsForOwner(DB, "owner-a", {
+      deviceId: retryDeviceId,
+      deviceName: "Review device",
+      mutations: [
+        {
+          clientMutationId: crypto.randomUUID(),
+          deviceId: retryDeviceId,
+          entityType: "workout",
+          entityId: sessionId,
+          operation: "update-workout",
+          baseRevision: Number(session?.revision) + 1,
+          occurredAt: new Date().toISOString(),
+          payload: { sessionId, action: "cancel", note: "Cancel from today" },
+        },
+      ],
+    });
+    expect(retry.results[0].status).toBe("applied");
+    await updateWorkoutForOwner(DB, "owner-a", {
+      sessionId,
+      action: "restore",
+    });
+    await expect(
+      updateWorkoutForOwner(DB, "owner-a", {
+        sessionId,
+        action: "cancel",
+        note: "History cancellation",
+      }),
+    ).resolves.toBeDefined();
+  });
+
+  it("acknowledges 60 mutations in bounded responses after response loss", async () => {
+    const { db, DB } = fixture();
+    currentDb = db;
+    const { sessionId } = await startWorkoutForOwner(DB, "owner-a", {
+      dayId: "day-1",
+      readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
+    });
+    const deviceId = crypto.randomUUID();
+    const initial = db
+      .prepare("SELECT revision FROM workout_session WHERE id = ?")
+      .get(sessionId);
+    const mutations = Array.from({ length: 60 }, (_, index) => ({
+      clientMutationId: crypto.randomUUID(),
+      deviceId,
+      entityType: "workout" as const,
+      entityId: sessionId,
+      operation: "update-workout" as const,
+      baseRevision: Number(initial?.revision) + index,
+      occurredAt: new Date().toISOString(),
+      payload: { sessionId, action: index % 2 === 0 ? "pause" : "resume" },
+    }));
+    const data = { deviceId, deviceName: "Review device", mutations };
+    for (const mutation of mutations) {
+      let queries = 0;
+      const limited = d1Adapter(db, () => {
+        if (++queries > 45) throw new Error("D1 query budget exceeded");
+      });
+      const response = await syncMutationsForOwner(limited, "owner-a", {
+        ...data,
+        mutations: [mutation],
+      });
+      expect(response.results[0].status).toBe("applied");
+    }
+    const pending = [...mutations];
+    while (pending.length) {
+      let queries = 0;
+      const limited = d1Adapter(db, () => {
+        if (++queries > 45) throw new Error("D1 query budget exceeded");
+      });
+      const response = await syncMutationsForOwner(limited, "owner-a", {
+        ...data,
+        mutations: pending,
+      });
+      expect(response.results).toHaveLength(1);
+      expect(response.results[0].clientMutationId).toBe(
+        pending[0].clientMutationId,
+      );
+      expect(response.results[0].status).toBe("applied");
+      pending.splice(0, response.results.length);
+    }
+    expect(
+      db
+        .prepare("SELECT revision FROM workout_session WHERE id = ?")
+        .get(sessionId)?.revision,
+    ).toBe(Number(initial?.revision) + 60);
+  });
+
+  it.each([
+    99, 100,
+  ])("edits %i history sets within the D1 binding limit", async (count) => {
+    const { db, DB } = fixture();
+    currentDb = db;
+    const sessionId = insertHistoryRecord(
+      db,
+      1,
+      Date.parse("2026-09-01T00:00:00Z"),
+    );
+    const inserts = db.prepare(
+      "INSERT INTO set_log (id, sessionExerciseId, kind, orderIndex, status, actualWeightGrams, actualRep, rpe) VALUES (?, 'history-exercise-01', 'work', ?, 'completed', 20000, 8, 8)",
+    );
+    for (let index = 1; index < 50; index++)
+      inserts.run(`review-set-${index}`, index);
+    db.prepare(
+      "INSERT INTO session_exercise (id, sessionId, slotId, exerciseId, orderIndex, status, exerciseSnapshot, slotSnapshot, recommendationSnapshot) VALUES ('review-row', ?, 'slot-row', 'exercise-row', 1, 'completed', '{}', '{}', '{}')",
+    ).run(sessionId);
+    const rowInserts = db.prepare(
+      "INSERT INTO set_log (id, sessionExerciseId, kind, orderIndex, status, actualWeightGrams, leftRep, rightRep, rpe) VALUES (?, 'review-row', 'work', ?, 'completed', 12000, 8, 8, 8)",
+    );
+    for (let index = 0; index < count - 50; index++)
+      rowInserts.run(`review-row-set-${index}`, index);
+    db.exec("UPDATE set_log SET rpe = 8");
+    const edits = db
+      .prepare(
+        "SELECT id FROM set_log WHERE sessionExerciseId IN ('history-exercise-01', 'review-row')",
+      )
+      .all()
+      .map((row) => ({
+        setId: String(row.id),
+        status: "completed" as const,
+        rep: 9,
+        leftRep: 9,
+        rightRep: 9,
+      }));
+    const data = updateHistoryInputSchema.parse({
+      sessionId,
+      expectedRevision: 1,
+      sets: edits,
+    });
+    const capped = {
+      ...DB,
+      prepare(query: string) {
+        const statement = DB.prepare(query);
+        return {
+          ...statement,
+          bind(...values: unknown[]) {
+            if (values.length > 100)
+              throw new Error(
+                `D1 bound parameter limit exceeded: ${values.length}`,
+              );
+            return statement.bind(...values);
+          },
+        };
+      },
+    } as D1Database;
+    await expect(
+      updateHistoryForOwner(capped, "owner-a", data),
+    ).resolves.toBeDefined();
+    expect(
+      db
+        .prepare(
+          "SELECT COUNT(*) AS count FROM set_log WHERE actualRep = 9 OR leftRep = 9",
+        )
+        .get()?.count,
+    ).toBe(count);
+  });
+});
+
+it("starts and returns conflicts for 32 exercises within D1 query and binding limits", async () => {
+  const { db } = fixture();
+  currentDb = db;
+  db.exec(
+    "UPDATE exercise_slot SET dayId = 'day-1', orderIndex = 2 WHERE id = 'slot-squat'",
+  );
+  for (let index = 3; index < 32; index++) {
+    const id = `large-${index}`;
+    db.prepare(
+      "INSERT INTO exercise (id, ownerId, name, weightMode, unit, minIncrementGrams, createdAt, updatedAt) VALUES (?, 'owner-a', ?, 'external', 'kg', 1000, 0, 0)",
+    ).run(id, id);
+    db.prepare(
+      "INSERT INTO exercise_slot (id, dayId, orderIndex, name, setCount, repMin, repMax, targetRpe, restMinSeconds, restMaxSeconds) VALUES (?, 'day-1', ?, ?, 1, 5, 8, 8, 60, 90)",
+    ).run(id, index, id);
+    db.prepare(
+      "INSERT INTO cycle_slot_selection (id, cycleId, slotId, exerciseId, snapshot, createdAt) VALUES (?, 'cycle-a', ?, ?, ?, 0)",
+    ).run(
+      id,
+      id,
+      id,
+      selectionSnapshot({
+        dayId: "day-1",
+        dayName: "Day 1",
+        dayOrderIndex: 0,
+        slotId: id,
+        slotName: id,
+        slotOrderIndex: index,
+        exerciseId: id,
+        exerciseName: id,
+      }),
+    );
+    db.prepare(
+      "INSERT INTO cycle_target (id, cycleId, slotId, week, weightGrams, rep, targetRpe, approved, snapshot, createdAt) VALUES (?, 'cycle-a', ?, 1, 20000, 5, 8, 1, '{}', 0)",
+    ).run(id, id);
+  }
+  let queries = 0;
+  const adapter = d1Adapter(db, () => {
+    if (++queries > 45) throw new Error("D1 query budget exceeded");
+  });
+  const DB = {
+    ...adapter,
+    prepare(query: string) {
+      const statement = adapter.prepare(query);
+      return {
+        ...statement,
+        bind(...values: unknown[]) {
+          if (values.length > 100)
+            throw new Error(`Too many bindings: ${values.length}`);
+          return statement.bind(...values);
+        },
+      };
+    },
+  } as D1Database;
+  const deviceId = crypto.randomUUID();
+  const bootstrap = await getOfflineBootstrapForOwner(
+    DB,
+    "owner-a",
+    deviceId,
+    "Large workout",
+  );
+  const template = bootstrap.startTemplate;
+  if (!template) throw new Error("Missing template");
+  expect(template.exercises).toHaveLength(32);
+  queries = 0;
+  const started = await syncMutationsForOwner(DB, "owner-a", {
+    deviceId,
+    deviceName: "Large workout",
+    mutations: [
+      {
+        clientMutationId: crypto.randomUUID(),
+        deviceId,
+        entityType: "workout",
+        entityId: template.id,
+        operation: "start-workout",
+        baseRevision: 0,
+        occurredAt: new Date().toISOString(),
+        payload: {
+          dayId: template.dayId,
+          sourceFingerprint: template.sourceFingerprint,
+          sessionId: template.id,
+          sessionExerciseIds: template.exercises.map((row) => row.id),
+          setIds: template.exercises.flatMap((row) =>
+            row.sets.map((set) => set.id),
+          ),
+        },
+      },
+    ],
+  });
+  expect(started.results[0].status).toBe("applied");
+  queries = 0;
+  const conflict = await syncMutationsForOwner(DB, "owner-a", {
+    deviceId,
+    deviceName: "Large workout",
+    mutations: [
+      {
+        clientMutationId: crypto.randomUUID(),
+        deviceId,
+        entityType: "workout",
+        entityId: template.id,
+        operation: "update-workout",
+        baseRevision: 99,
+        occurredAt: new Date().toISOString(),
+        payload: { sessionId: template.id, action: "pause" },
+      },
+    ],
+  });
+  expect(conflict.results[0].status).toBe("conflict");
+  const snapshot = conflict.results[0].serverSnapshot as {
+    session: {
+      exercises: Array<{
+        id: string;
+        sets: Array<{ sessionExerciseId: string }>;
+      }>;
+    };
+  };
+  expect(snapshot.session.exercises).toHaveLength(32);
+  for (const exercise of snapshot.session.exercises) {
+    expect(exercise.sets.length).toBeGreaterThan(0);
+    expect(
+      exercise.sets.every((set) => set.sessionExerciseId === exercise.id),
+    ).toBe(true);
+  }
+});

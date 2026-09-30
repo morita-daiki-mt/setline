@@ -100,7 +100,7 @@ export async function flushOutbox() {
     if (!identity) return;
     try {
       while (true) {
-        const mutations = (await listOutbox()).slice(0, 100);
+        const mutations = (await listOutbox()).slice(0, 1);
         if (mutations.length === 0) break;
         const response = unwrapServerResponse(
           await syncMutations({

@@ -845,7 +845,8 @@ export async function syncMutationsForOwner(
   }
   await ensureDevice(db, ownerId, data.deviceId, data.deviceName);
   const results = [];
-  for (const mutation of data.mutations) {
+  // ponytail: one operation per response bounds cumulative query cost; batch only with a measured query budget.
+  for (const mutation of data.mutations.slice(0, 1)) {
     const result = await applyMutation(db, ownerId, mutation, data.deviceId);
     results.push(result);
     if (result.status !== "applied") break;

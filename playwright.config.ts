@@ -1,5 +1,4 @@
 import { defineConfig, devices } from "@playwright/test";
-import { testEnv } from "./e2e/support/auth";
 
 const port = process.env.PLAYWRIGHT_PORT ?? "3000";
 const usePreview = process.env.PLAYWRIGHT_USE_PREVIEW === "1";
@@ -13,11 +12,6 @@ export default defineConfig({
   reporter: process.env.CI ? "github" : "list",
   use: {
     baseURL: `http://localhost:${port}`,
-    httpCredentials: {
-      username: testEnv("BASIC_AUTH_USERNAME"),
-      password: testEnv("BASIC_AUTH_PASSWORD"),
-      origin: `http://localhost:${port}`,
-    },
     trace: "on-first-retry",
   },
   projects: [

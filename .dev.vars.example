@@ -1,6 +1,4 @@
 # M2で実値を.dev.varsへ設定する。秘密情報をこのファイルへ書かない。
-BASIC_AUTH_USERNAME=
-BASIC_AUTH_PASSWORD=
 BETTER_AUTH_SECRET=
 BETTER_AUTH_URL=http://localhost:3000
 GITHUB_CLIENT_ID=

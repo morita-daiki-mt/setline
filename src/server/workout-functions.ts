@@ -355,25 +355,27 @@ export async function loadWorkout(
      FROM session_exercise WHERE sessionId = ? ORDER BY orderIndex, id`,
     session.id,
   );
+  const sets = await all<SetRow>(
+    db,
+    `SELECT sl.id, sl.sessionExerciseId, sl.kind, sl.orderIndex, sl.status,
+            sl.recommendedWeightGrams, sl.recommendedRep, sl.actualWeightGrams,
+            sl.actualRep, sl.leftRep, sl.rightRep, sl.targetRpe, sl.rpe,
+            sl.restSeconds, sl.restEndsAt, sl.completedAt, sl.skipReason, sl.skipNote
+     FROM set_log sl JOIN session_exercise se ON se.id = sl.sessionExerciseId
+     WHERE se.sessionId = ?
+     ORDER BY CASE sl.kind WHEN 'warmup' THEN 0 WHEN 'work' THEN 1 ELSE 2 END,
+              sl.orderIndex, sl.id`,
+    session.id,
+  );
+  const techniques = await all<TechniqueRow & { sessionExerciseId: string }>(
+    db,
+    `SELECT tl.id, tl.sessionExerciseId, tl.ruleSnapshot, tl.status, tl.additionalRep, tl.note
+     FROM technique_log tl JOIN session_exercise se ON se.id = tl.sessionExerciseId
+     WHERE se.sessionId = ? ORDER BY tl.id`,
+    session.id,
+  );
   const loadedExercises = [];
   for (const exercise of exercises) {
-    const sets = await all<SetRow>(
-      db,
-      `SELECT id, sessionExerciseId, kind, orderIndex, status,
-              recommendedWeightGrams, recommendedRep, actualWeightGrams,
-              actualRep, leftRep, rightRep, targetRpe, rpe, restSeconds,
-              restEndsAt, completedAt, skipReason, skipNote
-       FROM set_log WHERE sessionExerciseId = ?
-       ORDER BY CASE kind WHEN 'warmup' THEN 0 WHEN 'work' THEN 1 ELSE 2 END,
-                orderIndex, id`,
-      exercise.id,
-    );
-    const techniques = await all<TechniqueRow>(
-      db,
-      `SELECT id, ruleSnapshot, status, additionalRep, note
-       FROM technique_log WHERE sessionExerciseId = ? ORDER BY id`,
-      exercise.id,
-    );
     loadedExercises.push({
       id: exercise.id,
       slotId: exercise.slotId,
@@ -387,14 +389,18 @@ export async function loadWorkout(
       recommendation: parseSnapshot<RecommendationSnapshot>(
         exercise.recommendationSnapshot,
       ),
-      sets: sets.map((set) => ({
-        ...set,
-        provenance: parseImportProvenance(recordByEntityId.get(set.id)),
-      })),
-      techniques: techniques.map((technique) => ({
-        ...technique,
-        provenance: parseImportProvenance(recordByEntityId.get(technique.id)),
-      })),
+      sets: sets
+        .filter((set) => set.sessionExerciseId === exercise.id)
+        .map((set) => ({
+          ...set,
+          provenance: parseImportProvenance(recordByEntityId.get(set.id)),
+        })),
+      techniques: techniques
+        .filter((technique) => technique.sessionExerciseId === exercise.id)
+        .map(({ sessionExerciseId: _, ...technique }) => ({
+          ...technique,
+          provenance: parseImportProvenance(recordByEntityId.get(technique.id)),
+        })),
     });
   }
   const review = await first<{
@@ -674,8 +680,8 @@ export async function startWorkoutForOwner(
              WHERE history_exercise.sessionId = current_history.id
                AND history_set.status IN ('completed', 'skipped', 'missing')
                AND history_set.kind = 'work'
-               AND history_exercise.exerciseId IN (${exerciseIds.map(() => "?").join(", ")})
-               AND history_exercise.slotId IN (${slotIds.map(() => "?").join(", ")})
+               AND history_exercise.exerciseId IN (SELECT value FROM json_each(?))
+               AND history_exercise.slotId IN (SELECT value FROM json_each(?))
            )
            AND NOT EXISTS (
              SELECT 1 FROM json_each(?) expected_history
@@ -697,8 +703,8 @@ export async function startWorkoutForOwner(
                WHERE history_exercise.sessionId = expected_session.id
                  AND history_set.status IN ('completed', 'skipped', 'missing')
                  AND history_set.kind = 'work'
-                 AND history_exercise.exerciseId IN (${exerciseIds.map(() => "?").join(", ")})
-                 AND history_exercise.slotId IN (${slotIds.map(() => "?").join(", ")})
+                 AND history_exercise.exerciseId IN (SELECT value FROM json_each(?))
+                 AND history_exercise.slotId IN (SELECT value FROM json_each(?))
              )
          )
        )`
@@ -844,13 +850,13 @@ export async function startWorkoutForOwner(
         ...(data.sourceFingerprint
           ? [
               ownerId,
-              ...exerciseIds,
-              ...slotIds,
+              JSON.stringify(exerciseIds),
+              JSON.stringify(slotIds),
               historyRevisionGuard,
               historyRevisionGuard,
               ownerId,
-              ...exerciseIds,
-              ...slotIds,
+              JSON.stringify(exerciseIds),
+              JSON.stringify(slotIds),
             ]
           : []),
       ),
@@ -1530,6 +1536,15 @@ export async function updateWorkoutForOwner(
             operationId,
           ),
         recalculateCycleStatement(db, session.cycleId, session.id, operationId),
+        db
+          .prepare(
+            `DELETE FROM session_lease WHERE sessionId = ? AND EXISTS (
+               SELECT 1 FROM workout_session
+               WHERE id = ? AND ownerId = ? AND operationId = ?
+                 AND status IN ('completed', 'partially-completed')
+             )`,
+          )
+          .bind(session.id, session.id, ownerId, operationId),
       ]);
       if (!results[0]?.meta.changes) conflict("Workout status has changed");
     } catch (error) {
@@ -1716,16 +1731,11 @@ export async function updateHistoryForOwner(
          JOIN session_exercise se ON se.id = sl.sessionExerciseId
          JOIN exercise e ON e.id = se.exerciseId
          JOIN workout_session ws ON ws.id = se.sessionId
-         WHERE ws.id = ? AND ws.ownerId = ?
-           AND sl.id IN (${ids.map(() => "?").join(", ")})`,
+         WHERE ws.id = ? AND ws.ownerId = ?`,
         data.sessionId,
         ownerId,
-        ...ids,
       )
     : [];
-  if (rows.length !== ids.length) {
-    badRequest("Every edited set must belong to the history session");
-  }
   const rowById = new Map(rows.map((row) => [row.id, row]));
   const now = Date.now();
   const operationId = crypto.randomUUID();

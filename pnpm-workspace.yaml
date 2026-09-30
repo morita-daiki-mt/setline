@@ -11,3 +11,4 @@ allowBuilds:
 overrides:
   "esbuild@<0.25.0": 0.25.12
   "sharp@<0.35.4": 0.35.4
+  "undici@>=7.28.0 <7.29.1": 7.29.1

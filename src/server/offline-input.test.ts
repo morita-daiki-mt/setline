@@ -45,3 +45,26 @@ describe("sync mutation input limits", () => {
     expect(result.success).toBe(false);
   });
 });
+
+it("allows existing import IDs but requires UUIDs for newly created workouts", () => {
+  for (const operation of [
+    "update-workout",
+    "record-set",
+    "start-workout",
+  ] as const) {
+    expect(
+      syncMutationsInputSchema.safeParse({
+        deviceId: envelope.deviceId,
+        deviceName: "Test",
+        mutations: [
+          {
+            ...envelope,
+            operation,
+            entityId: "import:run:Log1:day-1",
+            payload: {},
+          },
+        ],
+      }).success,
+    ).toBe(operation !== "start-workout");
+  }
+});

@@ -515,3 +515,89 @@ describe("normalized import writer", () => {
     });
   });
 });
+
+it("accepts an imported recent workout ID at the sync envelope", async () => {
+  const { getWorkoutDashboardForOwner } = await import(
+    "#/server/workout-functions"
+  );
+  const { syncMutationsInputSchema } = await import("#/server/offline-input");
+  const { db, DB } = fixture();
+  try {
+    await applyNormalizedImport({
+      db: DB,
+      ownerId: "owner-a",
+      input: input(),
+      references: references(),
+    });
+    const dashboard = await getWorkoutDashboardForOwner(DB, "owner-a");
+    const recent = dashboard.recentSession;
+    if (!recent) throw new Error("Missing imported session");
+    expect(recent.id).toMatch(/^import:/);
+    const deviceId = crypto.randomUUID();
+    const mutation = {
+      clientMutationId: crypto.randomUUID(),
+      deviceId,
+      entityType: "workout",
+      entityId: recent.id,
+      operation: "update-workout",
+      baseRevision: recent.revision,
+      occurredAt: new Date().toISOString(),
+      payload: {
+        sessionId: recent.id,
+        action: "cancel",
+        note: "Review cancellation",
+      },
+    };
+    const { syncMutationsForOwner } = await import(
+      "#/server/offline-functions"
+    );
+    db.exec(
+      "INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('owner-b', 'Other', 'other@example.test', 1, 0, 0)",
+    );
+    const foreign = await syncMutationsForOwner(DB, "owner-b", {
+      deviceId,
+      deviceName: "Other owner",
+      mutations: [mutation as import("#/server/offline-input").SyncMutation],
+    });
+    expect(foreign.results[0]).toMatchObject({
+      status: "conflict",
+      serverSnapshot: { session: null },
+    });
+    mutation.clientMutationId = crypto.randomUUID();
+    mutation.deviceId = crypto.randomUUID();
+    const own = await syncMutationsForOwner(DB, "owner-a", {
+      deviceId: mutation.deviceId,
+      deviceName: "Import owner",
+      mutations: [mutation as import("#/server/offline-input").SyncMutation],
+    });
+    expect(own.results[0].status).toBe("applied");
+    const result = syncMutationsInputSchema.safeParse({
+      deviceId,
+      deviceName: "Review device",
+      mutations: [mutation],
+    });
+    expect(result.success).toBe(true);
+
+    const valid = {
+      ...mutation,
+      clientMutationId: crypto.randomUUID(),
+      entityId: crypto.randomUUID(),
+    };
+    expect(
+      syncMutationsInputSchema.safeParse({
+        deviceId,
+        deviceName: "Review device",
+        mutations: [valid],
+      }).success,
+    ).toBe(true);
+    expect(
+      syncMutationsInputSchema.safeParse({
+        deviceId,
+        deviceName: "Review device",
+        mutations: [mutation, valid],
+      }).success,
+    ).toBe(true);
+  } finally {
+    db.close();
+  }
+});
