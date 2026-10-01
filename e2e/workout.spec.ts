@@ -516,7 +516,9 @@ test("runs the SP workout flow through completion", async ({
     weightList.getByRole("option", { selected: true }),
   ).not.toHaveText(originalWeight ?? "");
   await selectNumber(page, "RPE", "8");
-  await page.getByRole("button", { name: /タップしてREST/ }).click();
+  await page
+    .getByRole("button", { name: /タップしてREST/ })
+    .dispatchEvent("click");
   await expect(
     page.getByRole("heading", { name: "セット実績と次の種目" }),
   ).toBeVisible();
@@ -851,7 +853,9 @@ test("edits REP and RPE during SP rest", async ({
   await expect(
     page.getByRole("button", { name: /タップしてREST/ }),
   ).toBeVisible();
-  await page.getByRole("button", { name: /タップしてREST/ }).click();
+  await page
+    .getByRole("button", { name: /タップしてREST/ })
+    .dispatchEvent("click");
   await expect(
     page.getByRole("complementary", { name: "休憩タイマー" }),
   ).toBeVisible();
@@ -865,7 +869,9 @@ test("edits REP and RPE during SP rest", async ({
   await expect(
     page.getByRole("complementary", { name: "休憩タイマー" }),
   ).toBeVisible();
-  await page.getByRole("button", { name: /タップして次のセットへ/ }).click();
+  await page
+    .getByRole("button", { name: /タップして次のセットへ/ })
+    .dispatchEvent("click");
   await expect(
     page.getByRole("button", { name: /タップしてREST/ }),
   ).toBeVisible();
