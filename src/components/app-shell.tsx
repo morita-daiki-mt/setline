@@ -2,7 +2,6 @@ import {
   IconAlertTriangle,
   IconBarbell,
   IconChartLine,
-  IconCheck,
   IconHistory,
   IconMenu2,
   IconRefresh,
@@ -55,8 +54,11 @@ export function AppShell({ children }: { children: ReactNode }) {
       </aside>
 
       <div className="min-w-0">
-        <header className="relative flex h-16 items-center justify-center px-4 md:hidden">
-          <details key={pathname} className="absolute left-4 top-3 z-20">
+        <header className="relative flex min-h-[calc(4rem+env(safe-area-inset-top))] items-center justify-center px-4 pt-[env(safe-area-inset-top)] md:hidden">
+          <details
+            key={pathname}
+            className="absolute left-4 top-[calc(0.75rem+env(safe-area-inset-top))] z-20"
+          >
             <summary
               className="grid size-10 cursor-pointer list-none place-items-center"
               aria-label="メニュー"
@@ -204,12 +206,7 @@ function SyncStatus() {
       </div>
     );
   }
-  return (
-    <p className="flex min-h-9 items-center gap-2 border-b border-[var(--border)] px-4 py-2 text-xs text-[var(--muted)] md:px-8">
-      <IconCheck aria-hidden="true" size={16} stroke={1.75} />
-      同期済み
-    </p>
-  );
+  return null;
 }
 
 type LeaseBootstrap = Awaited<ReturnType<typeof getOfflineBootstrap>>;
@@ -220,7 +217,6 @@ type DeviceIdentity = NonNullable<
 function LeaseStatus() {
   const [identity, setIdentity] = useState<DeviceIdentity | null>(null);
   const [bootstrap, setBootstrap] = useState<LeaseBootstrap | null>(null);
-  const [targetDeviceId, setTargetDeviceId] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -260,10 +256,10 @@ function LeaseStatus() {
 
   const activeSession = bootstrap?.dashboard.activeSession;
   const lease = bootstrap?.lease;
-  if (!identity || !activeSession || !lease) return null;
+  if (!identity || !activeSession || !lease || lease.deviceId === identity.id)
+    return null;
 
   const session = activeSession;
-  const ownsLease = lease.deviceId === identity.id;
   async function handoff(sourceDeviceId: string, targetDeviceId: string) {
     if (busy || !targetDeviceId.trim()) return;
     const pending = await getOutboxCount();
@@ -304,41 +300,17 @@ function LeaseStatus() {
       className="border-b border-[var(--border)] bg-[var(--surface-1)] px-4 py-2 text-xs md:px-8"
       aria-live="polite"
     >
-      {ownsLease ? (
-        <div className="flex flex-wrap items-center gap-3">
-          <span>この端末が編集権を保持中</span>
-          <label className="flex min-h-9 items-center gap-2">
-            引継ぎ先ID
-            <input
-              className="min-h-9 w-64 rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-2"
-              value={targetDeviceId}
-              onChange={(event) => setTargetDeviceId(event.target.value)}
-              placeholder="UUID"
-              inputMode="text"
-            />
-          </label>
-          <button
-            className="min-h-9 rounded-md border border-[var(--border)] px-2"
-            type="button"
-            disabled={busy || !targetDeviceId.trim()}
-            onClick={() => void handoff(identity.id, targetDeviceId)}
-          >
-            {busy ? "移行中…" : "引き継ぐ"}
-          </button>
-        </div>
-      ) : (
-        <div className="flex flex-wrap items-center gap-3">
-          <span>別端末（{lease.deviceId.slice(0, 8)}…）が編集中です。</span>
-          <button
-            className="min-h-9 rounded-md border border-[var(--border)] px-2"
-            type="button"
-            disabled={busy}
-            onClick={() => void handoff(lease.deviceId, identity.id)}
-          >
-            {busy ? "移行中…" : "この端末へ引き継ぐ"}
-          </button>
-        </div>
-      )}
+      <div className="flex flex-wrap items-center gap-3">
+        <span>別端末で編集中です。</span>
+        <button
+          className="min-h-9 rounded-md border border-[var(--border)] px-2"
+          type="button"
+          disabled={busy}
+          onClick={() => void handoff(lease.deviceId, identity.id)}
+        >
+          {busy ? "移行中…" : "この端末へ引き継ぐ"}
+        </button>
+      </div>
       {error ? <p className="mt-1 text-[var(--danger)]">{error}</p> : null}
     </section>
   );

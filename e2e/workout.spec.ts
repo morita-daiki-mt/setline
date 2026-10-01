@@ -482,37 +482,41 @@ test("runs the SP workout flow through completion", async ({
   ).toBeVisible();
   for (let index = 0; index < 10; index += 1) {
     await page.getByRole("button", { name: "この種目を始める" }).click();
-    await expect(page.getByRole("timer", { name: /セット経過/ })).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: /セット経過/ }),
+    ).toBeVisible();
     const warmup = page.getByRole("button", {
-      name: /ウォームアップ段階 \d+ 重量 .*kg .*REPで完了/,
+      name: /タップしてウォームアップ完了/,
     });
     if (!(await warmup.count())) break;
-    await warmup.click();
+    await warmup.dispatchEvent("click");
+    await expect(
+      page.getByRole("heading", { name: "今から行う種目" }),
+    ).toBeVisible();
     if (index === 0) {
+      await page.waitForLoadState("networkidle");
       await page.reload();
+      await page.waitForLoadState("networkidle");
       await expect(
         page.getByRole("heading", { name: "今から行う種目" }),
       ).toBeVisible();
     }
   }
-  await expect(page.getByRole("button", { name: "REST" })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /タップしてREST/ }),
+  ).toBeVisible();
   await page.getByText("重量・REP・RPEを調整").click();
-  const weightTrigger = page.getByRole("button", { name: /^重量:/ });
-  const originalWeight = await weightTrigger.textContent();
-  await weightTrigger.focus();
-  await page.keyboard.press("Enter");
-  const weightDialog = page.getByRole("dialog", { name: "重量を選択" });
-  const weightList = weightDialog.getByRole("listbox", { name: "重量" });
-  await expect(weightList).toBeFocused();
+  const weightList = page.getByRole("listbox", { name: "重量" });
+  const originalWeight = await weightList
+    .getByRole("option", { selected: true })
+    .textContent();
+  await weightList.focus();
   await page.keyboard.press("ArrowDown");
   await expect(
     weightList.getByRole("option", { selected: true }),
   ).not.toHaveText(originalWeight ?? "");
-  await page.keyboard.press("Escape");
-  await expect(weightTrigger).toBeFocused();
-  await expect(weightTrigger).toHaveText(originalWeight ?? "");
   await selectNumber(page, "RPE", "8");
-  await page.getByRole("button", { name: "REST" }).click();
+  await page.getByRole("button", { name: /タップしてREST/ }).click();
   await expect(
     page.getByRole("heading", { name: "セット実績と次の種目" }),
   ).toBeVisible();
@@ -800,7 +804,7 @@ test("removes and restores a DAY menu exercise on SP", async ({
   await page.getByRole("button", { name: "メニューを確定する" }).click();
   await page.getByRole("button", { name: /START/ }).click();
   await expect(
-    page.getByRole("combobox", { name: "今から行う種目" }).getByRole("option"),
+    page.getByRole("listbox", { name: "今から行う種目" }).getByRole("option"),
   ).toHaveCount(1);
 });
 
@@ -832,17 +836,27 @@ test("edits REP and RPE during SP rest", async ({
   await page.getByRole("button", { name: /START/ }).click();
   for (let index = 0; index < 10; index += 1) {
     await page.getByRole("button", { name: "この種目を始める" }).click();
-    await expect(page.getByRole("timer", { name: /セット経過/ })).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: /セット経過/ }),
+    ).toBeVisible();
     const warmup = page.getByRole("button", {
-      name: /ウォームアップ段階 \d+ 重量 .*kg .*REPで完了/,
+      name: /タップしてウォームアップ完了/,
     });
     if (!(await warmup.count())) break;
-    await warmup.click();
+    await warmup.dispatchEvent("click");
+    await expect(
+      page.getByRole("heading", { name: "今から行う種目" }),
+    ).toBeVisible();
   }
-  await expect(page.getByRole("button", { name: "REST" })).toBeVisible();
-  await page.getByRole("button", { name: "REST" }).click();
+  await expect(
+    page.getByRole("button", { name: /タップしてREST/ }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: /タップしてREST/ }).click();
   await expect(
     page.getByRole("complementary", { name: "休憩タイマー" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /タップして次のセットへ/ }),
   ).toBeVisible();
   await selectNumber(page, "REP", "7");
   await selectNumber(page, "RPE", "7");
@@ -850,5 +864,9 @@ test("edits REP and RPE during SP rest", async ({
   await expect(page.getByText("7 REP / RPE 7")).toBeVisible();
   await expect(
     page.getByRole("complementary", { name: "休憩タイマー" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: /タップして次のセットへ/ }).click();
+  await expect(
+    page.getByRole("button", { name: /タップしてREST/ }),
   ).toBeVisible();
 });

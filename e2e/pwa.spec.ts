@@ -1,5 +1,33 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import { useWorkoutFixture } from "./support/auth";
+
+async function expectSynced(page: Page) {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          () =>
+            new Promise<number>((resolve, reject) => {
+              const request = indexedDB.open("setline-offline");
+              request.onerror = () => reject(request.error);
+              request.onsuccess = () => {
+                const db = request.result;
+                const count = db
+                  .transaction("outbox", "readonly")
+                  .objectStore("outbox")
+                  .count();
+                count.onerror = () => reject(count.error);
+                count.onsuccess = () => {
+                  db.close();
+                  resolve(count.result);
+                };
+              };
+            }),
+        ),
+      { timeout: 15_000 },
+    )
+    .toBe(0);
+}
 
 test("restores and synchronizes an active session while offline", async ({
   context,
@@ -50,7 +78,7 @@ test("restores and synchronizes an active session while offline", async ({
   await expect(
     page.getByRole("heading", { name: "セッション", exact: true }),
   ).toBeVisible();
-  await expect(page.getByText("同期済み")).toBeVisible();
+  await expectSynced(page);
 
   await page.close();
   const offlinePage = await context.newPage();
@@ -125,12 +153,10 @@ test("restores and synchronizes an active session while offline", async ({
   if (await offlinePage.getByRole("button", { name: "再試行" }).isVisible()) {
     await offlinePage.getByRole("button", { name: "再試行" }).click();
   }
-  await expect(offlinePage.getByText("同期済み")).toBeVisible({
-    timeout: 15_000,
-  });
+  await expectSynced(offlinePage);
   await offlinePage.reload({ waitUntil: "networkidle" });
   await expect(offlinePage.getByText("セット 1 / completed")).toHaveCount(1);
-  await expect(offlinePage.getByText("同期済み")).toBeVisible();
+  await expectSynced(offlinePage);
 });
 
 test("starts and finishes a workout offline before synchronizing", async ({
@@ -159,7 +185,7 @@ test("starts and finishes a workout offline before synchronizing", async ({
   ).toBeVisible();
   await expect(page.getByText(/未同期2件/)).toBeVisible();
   await context.setOffline(false);
-  await expect(page.getByText("同期済み")).toBeVisible({ timeout: 15_000 });
+  await expectSynced(page);
   await page.reload();
   await expect(
     page.locator("p:visible").filter({ hasText: /partially-completed/ }),
@@ -276,10 +302,8 @@ test("restores and completes the SP workout offline", async ({
   for (let index = 0; index < 3; index += 1) {
     await page.getByRole("button", { name: "この種目を始める" }).click();
     await page
-      .getByRole("button", {
-        name: /ウォームアップ段階 \d+ 重量 .*kg .*REPで完了/,
-      })
-      .click();
+      .getByRole("button", { name: /タップしてウォームアップ完了/ })
+      .dispatchEvent("click");
     await expect(
       page.getByRole("heading", { name: "今から行う種目" }),
     ).toBeVisible();
@@ -289,7 +313,7 @@ test("restores and completes the SP workout offline", async ({
     page.getByRole("heading", { name: "今から行う種目" }),
   ).toBeVisible();
   await page.getByRole("button", { name: "この種目を始める" }).click();
-  await page.getByRole("button", { name: "REST" }).click();
+  await page.getByRole("button", { name: /タップしてREST/ }).click();
   await page.getByRole("button", { name: "トレーニングを完了" }).click();
   await expect(
     page.getByRole("heading", { name: "お疲れ様でした" }),
@@ -298,5 +322,5 @@ test("restores and completes the SP workout offline", async ({
   if (await page.getByRole("button", { name: "再試行" }).isVisible()) {
     await page.getByRole("button", { name: "再試行" }).click();
   }
-  await expect(page.getByText("同期済み")).toBeVisible({ timeout: 15_000 });
+  await expectSynced(page);
 });

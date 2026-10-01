@@ -175,6 +175,21 @@ body {
     opacity: 0.5;
   }
 
+  .sp-rest-ring {
+    position: relative;
+    isolation: isolate;
+    border: 0;
+  }
+
+  .sp-rest-ring::before {
+    position: absolute;
+    z-index: -1;
+    inset: 7px;
+    border-radius: 50%;
+    background: var(--background);
+    content: "";
+  }
+
   .sp-exercise-picker {
     display: flex;
     flex: 1;
@@ -184,16 +199,12 @@ body {
     gap: 1.5rem;
   }
 
-  .sp-exercise-picker select {
+  .sp-exercise-picker .number-wheel-option {
     width: 100%;
-    min-height: 5rem;
-    border: 1px solid #78e8fa;
-    border-radius: 0.75rem;
-    background: var(--surface-2);
-    color: var(--foreground);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     text-align: center;
-    font-size: 1.5rem;
-    font-weight: 600;
   }
 
   .sp-recommendation {

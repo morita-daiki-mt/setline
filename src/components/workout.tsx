@@ -1,7 +1,5 @@
 import { Button } from "@heroui/react";
 import {
-  IconChevronDown,
-  IconChevronUp,
   IconClock,
   IconPlayerPause,
   IconPlayerPlay,
@@ -653,6 +651,9 @@ function MobileWorkoutSession({
   const [finishError, setFinishError] = useState("");
   const candidate =
     available.find((exercise) => exercise.id === candidateId) ?? available[0];
+  const candidateIndex = available.findIndex(
+    (exercise) => exercise.id === candidate?.id,
+  );
   const elapsed =
     startedAt === null ? 0 : Math.max(0, Math.floor((now - startedAt) / 1000));
   const timerText = `${String(Math.floor(elapsed / 60)).padStart(2, "0")}:${String(elapsed % 60).padStart(2, "0")}`;
@@ -760,19 +761,65 @@ function MobileWorkoutSession({
         ) : (
           <>
             <div className="sp-exercise-picker">
-              <IconChevronUp aria-hidden="true" size={28} />
-              <select
-                aria-label="今から行う種目"
-                value={candidate?.id ?? ""}
-                onChange={(event) => setCandidateId(event.target.value)}
-              >
-                {available.map((exercise) => (
-                  <option key={exercise.id} value={exercise.id}>
-                    {exercise.exercise.name}
-                  </option>
-                ))}
-              </select>
-              <IconChevronDown aria-hidden="true" size={28} />
+              <div className="number-wheel-frame w-full">
+                <div className="number-wheel-selection" aria-hidden="true" />
+                <div
+                  key={workout.id}
+                  className="number-wheel-list"
+                  role="listbox"
+                  aria-label="今から行う種目"
+                  tabIndex={0}
+                  ref={(node) => {
+                    if (node && !node.dataset.initialized) {
+                      node.scrollTop = candidateIndex * 48;
+                      node.dataset.initialized = "true";
+                    }
+                  }}
+                  onScroll={(event) => {
+                    const index = Math.max(
+                      0,
+                      Math.min(
+                        available.length - 1,
+                        Math.round(event.currentTarget.scrollTop / 48),
+                      ),
+                    );
+                    setCandidateId(available[index]?.id ?? null);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key !== "ArrowDown" && event.key !== "ArrowUp")
+                      return;
+                    event.preventDefault();
+                    const index = Math.max(
+                      0,
+                      Math.min(
+                        available.length - 1,
+                        candidateIndex + (event.key === "ArrowDown" ? 1 : -1),
+                      ),
+                    );
+                    setCandidateId(available[index]?.id ?? null);
+                    event.currentTarget.scrollTop = index * 48;
+                  }}
+                >
+                  {available.map((exercise) => (
+                    <button
+                      key={exercise.id}
+                      type="button"
+                      role="option"
+                      aria-selected={candidate?.id === exercise.id}
+                      className="number-wheel-option"
+                      onClick={(event) => {
+                        setCandidateId(exercise.id);
+                        event.currentTarget.parentElement?.scrollTo({
+                          top: available.indexOf(exercise) * 48,
+                          behavior: "smooth",
+                        });
+                      }}
+                    >
+                      {exercise.exercise.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
             <button
               className="sp-primary-button"
@@ -857,13 +904,6 @@ function MobileWorkoutSession({
           {selected.sets.filter((set) => set.kind === pending.kind).length}
         </p>
       </header>
-      <div
-        className="sp-timer-ring"
-        role="timer"
-        aria-label={`セット経過 ${timerText}`}
-      >
-        {timerText}
-      </div>
       <p className="text-center text-sm text-[var(--muted)]">推奨重量・回数</p>
       <p className="sp-recommendation">
         {(pending.recommendedWeightGrams ?? 0) / 1000} kg ×{" "}
@@ -881,6 +921,7 @@ function MobileWorkoutSession({
           onChanged();
         }}
         mobile
+        timerText={timerText}
       />
     </div>
   );
@@ -893,6 +934,7 @@ function SetEditor({
   disabled,
   onChanged,
   mobile = false,
+  timerText,
 }: {
   workout: Workout;
   exercise: Workout["exercises"][number];
@@ -900,13 +942,45 @@ function SetEditor({
   disabled: boolean;
   onChanged: () => void;
   mobile?: boolean;
+  timerText?: string;
 }) {
+  const previous = exercise.recommendation.previous;
+  const bestCurrent = exercise.sets
+    .filter((item) => item.kind === "work" && item.status === "completed")
+    .sort(
+      (a, b) =>
+        (b.actualWeightGrams ?? 0) - (a.actualWeightGrams ?? 0) ||
+        (b.actualRep ?? Math.min(b.leftRep ?? 0, b.rightRep ?? 0)) -
+          (a.actualRep ?? Math.min(a.leftRep ?? 0, a.rightRep ?? 0)),
+    )[0];
+  const useCurrent =
+    bestCurrent &&
+    (!previous ||
+      (bestCurrent.actualWeightGrams ?? 0) > previous.weightGrams ||
+      ((bestCurrent.actualWeightGrams ?? 0) === previous.weightGrams &&
+        (bestCurrent.actualRep ??
+          Math.min(bestCurrent.leftRep ?? 0, bestCurrent.rightRep ?? 0)) >=
+          previous.rep));
+  const inheritedWeight = useCurrent
+    ? bestCurrent.actualWeightGrams
+    : previous?.weightGrams;
+  const inheritedRep = useCurrent ? bestCurrent.actualRep : previous?.rep;
+  const inheritedLeftRep = useCurrent ? bestCurrent.leftRep : previous?.leftRep;
+  const inheritedRightRep = useCurrent
+    ? bestCurrent.rightRep
+    : previous?.rightRep;
   const [weight, setWeight] = useState(
-    String((set.actualWeightGrams ?? set.recommendedWeightGrams ?? 0) / 1000),
+    String(
+      (set.actualWeightGrams ??
+        (set.kind === "work" ? inheritedWeight : null) ??
+        set.recommendedWeightGrams ??
+        0) / 1000,
+    ),
   );
   const [rep, setRep] = useState(
     String(
       set.actualRep ??
+        (set.kind === "work" ? inheritedRep : null) ??
         (set.kind === "work"
           ? exercise.recommendation.reps?.[set.orderIndex]
           : null) ??
@@ -917,6 +991,7 @@ function SetEditor({
   const [leftRep, setLeftRep] = useState(
     String(
       set.leftRep ??
+        (set.kind === "work" ? inheritedLeftRep : null) ??
         (set.kind === "work"
           ? exercise.recommendation.leftReps?.[set.orderIndex]
           : null) ??
@@ -927,6 +1002,7 @@ function SetEditor({
   const [rightRep, setRightRep] = useState(
     String(
       set.rightRep ??
+        (set.kind === "work" ? inheritedRightRep : null) ??
         (set.kind === "work"
           ? exercise.recommendation.rightReps?.[set.orderIndex]
           : null) ??
@@ -1128,12 +1204,22 @@ function SetEditor({
         disabled={disabled || busy}
       >
         <legend className="sr-only">セット {set.orderIndex + 1}</legend>
+        <button
+          className="sp-timer-ring sp-timer-start"
+          type="button"
+          aria-label={`セット経過 ${timerText}。タップしてREST`}
+          onClick={() => save("complete", selectedRpe)}
+        >
+          {timerText}
+          <small>タップしてREST</small>
+        </button>
         <details className="mt-4 rounded-xl border border-[var(--border)] p-3 text-sm">
           <summary className="cursor-pointer">重量・REP・RPEを調整</summary>
           <div className="mt-4 grid grid-cols-2 gap-3">
             <div className="grid gap-1">
               重量 kg
               <NumberWheel
+                inline
                 label="重量"
                 value={weight}
                 values={weightValues}
@@ -1193,13 +1279,6 @@ function SetEditor({
             </div>
           </div>
         </details>
-        <button
-          className="sp-primary-button mt-auto"
-          type="button"
-          onClick={() => save("complete", selectedRpe)}
-        >
-          REST
-        </button>
         <details className="mt-4 text-sm text-[var(--muted)]">
           <summary>このセットをスキップ</summary>
           <label className="mt-3 grid gap-1">
@@ -1380,6 +1459,16 @@ function SetEditor({
             ))}
           </div>
         </div>
+      ) : mobile ? (
+        <button
+          className="sp-timer-ring sp-timer-start"
+          type="button"
+          aria-label={`セット経過 ${timerText}。タップしてウォームアップ完了`}
+          onClick={() => save("complete")}
+        >
+          {timerText}
+          <small>タップしてセット完了</small>
+        </button>
       ) : (
         <Button
           className="mt-4"
@@ -1461,14 +1550,17 @@ function RestTimer({
   const next = workout.exercises
     .flatMap((exercise) => exercise.sets.map((set) => ({ exercise, set })))
     .find(({ set }) => set.status === "pending");
-  const restStartedAt = workout.exercises
+  const restingSet = workout.exercises
     .flatMap((exercise) => exercise.sets)
-    .find(
-      (set) => set.restEndsAt === workout.restEndsAt && set.completedAt,
-    )?.completedAt;
-  const elapsedSeconds = restStartedAt
-    ? Math.max(0, Math.floor((now - restStartedAt) / 1000))
+    .find((set) => set.restEndsAt === workout.restEndsAt && set.completedAt);
+  const elapsedSeconds = restingSet?.completedAt
+    ? Math.max(0, Math.floor((now - restingSet.completedAt) / 1000))
     : 0;
+  const restDuration = restingSet?.completedAt
+    ? ((restingSet.restEndsAt ?? now) - restingSet.completedAt) / 1000
+    : 0;
+  const restProgress =
+    restDuration > 0 ? Math.min(100, (seconds / restDuration) * 100) : 0;
   useEffect(() => {
     if (
       !workout.restEndsAt ||
@@ -1530,23 +1622,22 @@ function RestTimer({
               {String(elapsedSeconds % 60).padStart(2, "0")} 経過
             </p>
           )}
-          {seconds === 0 ? (
-            <button
-              className="sp-timer-ring sp-timer-start"
-              type="button"
-              onClick={() => change("end-rest")}
-            >
-              START
-            </button>
-          ) : (
-            <div
-              className="sp-timer-ring"
-              role="timer"
-              aria-label={`休憩残り ${seconds}秒`}
-            >
-              {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
-            </div>
-          )}
+          <button
+            className="sp-timer-ring sp-timer-start sp-rest-ring"
+            type="button"
+            style={{
+              background: `conic-gradient(#78e8fa ${restProgress}%, var(--surface-2) ${restProgress}%)`,
+            }}
+            aria-label={`休憩残り ${seconds}秒。タップして次のセットへ`}
+            onClick={() => change("end-rest")}
+          >
+            <span>
+              {seconds === 0
+                ? "START"
+                : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`}
+            </span>
+            <small>タップして次のセットへ</small>
+          </button>
           <div className="mt-3 flex justify-center gap-3 text-sm">
             <button type="button" onClick={() => change("adjust-rest", -30)}>
               −30秒
