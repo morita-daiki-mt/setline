@@ -72,6 +72,7 @@ export function WorkoutToday({
   if (dashboard.cycle) {
     return (
       <WorkoutStart
+        key={`${dashboard.cycle.id}:${dashboard.cycle.currentWeek}:${dashboard.cycle.suggestedDayId}`}
         dashboard={dashboard}
         ownerId={ownerId}
         cycle={dashboard.cycle}
@@ -99,9 +100,12 @@ function WorkoutStart({
   onChanged: () => void;
 }) {
   const availableDays = cycle.days.filter((day) => !day.completed);
-  const [dayId, setDayId] = useState(
+  const [selectedDayId, setDayId] = useState(
     cycle.suggestedDayId ?? availableDays[0]?.id ?? "",
   );
+  const dayId = availableDays.some((day) => day.id === selectedDayId)
+    ? selectedDayId
+    : (cycle.suggestedDayId ?? availableDays[0]?.id ?? "");
   const [bodyWeight, setBodyWeight] = useState("");
   const [sleep, setSleep] = useState("");
   const [fatigue, setFatigue] = useState("");
@@ -147,7 +151,7 @@ function WorkoutStart({
     }
   }, [ownerId]);
 
-  async function start() {
+  async function start(skipDay = false) {
     if (!dayId || saving) return;
     setSaving(true);
     setError("");
@@ -189,19 +193,30 @@ function WorkoutStart({
       ) {
         throw new Error("Start template is unavailable");
       }
-      await startOfflineWorkout(dashboard, template, readiness);
+      await startOfflineWorkout(
+        dashboard,
+        template,
+        skipDay
+          ? { bodyWeightKg: null, sleep: null, fatigue: null }
+          : readiness,
+        skipDay,
+      );
       try {
-        window.localStorage.setItem(
-          `setline-readiness-${ownerId}`,
-          JSON.stringify({ bodyWeight: mobileBodyWeight, sleepHours }),
-        );
+        if (!skipDay) {
+          window.localStorage.setItem(
+            `setline-readiness-${ownerId}`,
+            JSON.stringify({ bodyWeight: mobileBodyWeight, sleepHours }),
+          );
+        }
       } catch {
         // The workout is already saved; remembering defaults is optional.
       }
       onChanged();
     } catch {
       setError(
-        "セッションを開始できませんでした。最新状態を読み直してください。",
+        skipDay
+          ? "Dayをスキップできませんでした。最新状態を読み直してください。"
+          : "セッションを開始できませんでした。最新状態を読み直してください。",
       );
     } finally {
       setSaving(false);
@@ -252,7 +267,7 @@ function WorkoutStart({
           className="sp-timer-ring sp-timer-start"
           type="button"
           disabled={!dayId || saving || !readinessLoaded}
-          onClick={start}
+          onClick={() => start()}
         >
           START
           <small>トレーニングを始める</small>
@@ -383,7 +398,7 @@ function WorkoutStart({
           <Button
             className="mt-5 min-h-12 w-full justify-center font-semibold"
             isDisabled={!dayId || saving}
-            onPress={start}
+            onPress={() => start()}
           >
             {saving ? "開始中…" : "トレーニングを開始"}
           </Button>
@@ -392,6 +407,25 @@ function WorkoutStart({
           <RecentSession session={recentSession} onChanged={onChanged} />
         ) : null}
       </div>
+      {!showCompletion ? (
+        <details className="rounded-xl border border-[var(--border)] p-4">
+          <summary className="min-h-11 cursor-pointer py-2 text-sm">
+            このDayをスキップ
+          </summary>
+          <p className="text-sm text-[var(--muted)]">
+            W{cycle.currentWeek}{" "}
+            {availableDays.find((day) => day.id === dayId)?.name}
+            を全セットスキップして次へ進みます。今週の残りがなくなると次週へ進みます。
+          </p>
+          <Button
+            className="mt-3 min-h-11 w-full"
+            isDisabled={!dayId || saving}
+            onPress={() => start(true)}
+          >
+            {saving ? "保存中…" : "選択したDayをスキップする"}
+          </Button>
+        </details>
+      ) : null}
     </section>
   );
 }

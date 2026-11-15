@@ -270,6 +270,111 @@ afterEach(() => {
 });
 
 describe("online workout session core", () => {
+  it("advances W2 to W3 after three workouts and a skipped fourth Day", async () => {
+    const { db, DB } = fixture();
+    currentDb = db;
+    db.exec(`
+      UPDATE program SET weeks = 3, dayCount = 4 WHERE id = 'program-a';
+      UPDATE cycle SET currentWeek = 2 WHERE id = 'cycle-a';
+      UPDATE program_day SET name = 'UPPER1' WHERE id = 'day-1';
+      UPDATE program_day SET name = 'LOWER1' WHERE id = 'day-2';
+    `);
+    for (const [index, name] of [
+      [3, "UPPER2"],
+      [4, "LOWER2"],
+    ] as const) {
+      db.prepare("INSERT INTO program_day VALUES (?, 'program-a', ?, ?)").run(
+        `day-${index}`,
+        index - 1,
+        name,
+      );
+      db.prepare(`INSERT INTO exercise_slot
+        (id, dayId, orderIndex, name, setCount, repMin, repMax,
+         targetRpe, restMinSeconds, restMaxSeconds, ruleId)
+        SELECT ?, ?, orderIndex, name, setCount, repMin, repMax,
+               targetRpe, restMinSeconds, restMaxSeconds, ruleId
+        FROM exercise_slot WHERE id = 'slot-squat'`).run(
+        `slot-${index}`,
+        `day-${index}`,
+      );
+      db.prepare(`INSERT INTO cycle_slot_selection
+        SELECT ?, cycleId, ?, exerciseId, snapshot, createdAt
+        FROM cycle_slot_selection WHERE slotId = 'slot-squat'`).run(
+        `selection-${index}`,
+        `slot-${index}`,
+      );
+      db.prepare(`INSERT INTO cycle_target
+        SELECT ?, cycleId, ?, week, weightGrams, rep, targetRpe,
+               approved, snapshot, createdAt
+        FROM cycle_target WHERE slotId = 'slot-squat'`).run(
+        `target-${index}`,
+        `slot-${index}`,
+      );
+    }
+    db.exec(`INSERT INTO workout_session
+      (id, ownerId, cycleId, dayId, week, status, startedAt, endedAt)
+      SELECT 'week1-' || id, 'owner-a', 'cycle-a', id, 1, 'completed', 0, 1
+      FROM program_day WHERE programId = 'program-a'`);
+    for (const dayId of ["day-1", "day-2", "day-3"]) {
+      const { sessionId } = await startWorkoutForOwner(DB, "owner-a", {
+        dayId,
+        readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
+      });
+      const { activeSession } = await getWorkoutDashboardForOwner(
+        DB,
+        "owner-a",
+      );
+      for (const set of activeSession?.exercises.flatMap((item) => item.sets) ??
+        []) {
+        await recordSetForOwner(DB, "owner-a", {
+          sessionId,
+          setId: set.id,
+          action: "complete",
+          rpe: 8,
+        });
+      }
+      await updateWorkoutForOwner(DB, "owner-a", {
+        sessionId,
+        action: "complete",
+      });
+    }
+    expect(
+      (await getWorkoutDashboardForOwner(DB, "owner-a")).cycle,
+    ).toMatchObject({ currentWeek: 2, suggestedDayId: "day-4" });
+    const { sessionId } = await startWorkoutForOwner(DB, "owner-a", {
+      dayId: "day-4",
+      readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
+    });
+    await updateWorkoutForOwner(DB, "owner-a", {
+      sessionId,
+      action: "partial",
+      reason: "other",
+      note: "Day全体をスキップ",
+    });
+    expect(
+      (await getWorkoutDashboardForOwner(DB, "owner-a")).cycle,
+    ).toMatchObject({ currentWeek: 3, suggestedDayId: "day-1" });
+    const skipped = await getHistoryDetailForOwner(DB, "owner-a", sessionId);
+    expect(
+      skipped.exercises
+        .flatMap((item) => item.sets)
+        .every(
+          (set) =>
+            set.status === "skipped" &&
+            set.actualRep === null &&
+            set.actualWeightGrams === null,
+        ),
+    ).toBe(true);
+    await updateWorkoutForOwner(DB, "owner-a", {
+      sessionId,
+      action: "cancel",
+      note: "誤操作",
+    });
+    expect(
+      (await getWorkoutDashboardForOwner(DB, "owner-a")).cycle,
+    ).toMatchObject({ currentWeek: 2, suggestedDayId: "day-4" });
+  });
+
   it("starts with the revised Week 1 exercise and target", async () => {
     const value = fixture();
     currentDb = value.db;

@@ -64,6 +64,7 @@ export async function startOfflineWorkout(
     sleepHours?: number | null;
     fatigue: number | null;
   },
+  skipDay = false,
 ) {
   const identity = await getDeviceIdentity();
   if (!identity) throw new Error("Offline storage is unavailable");
@@ -92,8 +93,34 @@ export async function startOfflineWorkout(
       readiness,
     },
   };
-  await queueAndFlush(mutation, session as CachedWorkout);
-  return { ...dashboard, activeSession: session };
+  if (skipDay) {
+    const db = getOfflineDatabase();
+    if (!db) throw new Error("Offline storage is unavailable");
+    // Save both operations together so a reload cannot leave a skipped Day active.
+    await db.transaction(
+      "rw",
+      [db.bootstrap, db.activeSession, db.outbox, db.meta],
+      async () => {
+        await queueOfflineMutation(mutation, session as CachedWorkout);
+        await queueOfflineMutation({
+          ...mutation,
+          clientMutationId: crypto.randomUUID(),
+          operation: "update-workout",
+          payload: {
+            sessionId: template.id,
+            action: "partial",
+            reason: "other",
+            note: "Day全体をスキップ",
+          },
+        });
+      },
+    );
+    syncError = "";
+    notify();
+    if (isBrowserOnline()) await flushOutbox();
+  } else {
+    await queueAndFlush(mutation, session as CachedWorkout);
+  }
 }
 
 export async function flushOutbox() {

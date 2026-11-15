@@ -13,6 +13,7 @@ import {
   loadCachedDashboard,
   saveDashboard,
 } from "#/offline/indexed-db";
+import { isSyncing, subscribeSync } from "#/offline/sync";
 import { getSession } from "#/server/auth-functions";
 import {
   confirmCycle,
@@ -193,6 +194,14 @@ function Today() {
   const [editError, setEditError] = useState("");
   useEffect(() => {
     void router.invalidate();
+  }, [router]);
+  useEffect(() => {
+    let wasSyncing = isSyncing();
+    return subscribeSync(() => {
+      const syncing = isSyncing();
+      if (wasSyncing && !syncing) void router.invalidate();
+      wasSyncing = syncing;
+    });
   }, [router]);
   const search = Route.useSearch();
   const workout = (

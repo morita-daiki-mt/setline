@@ -16,6 +16,130 @@ async function selectNumber(page: Page, label: string, value: string) {
   ).toHaveAttribute("aria-selected", "true");
 }
 
+test("skips a whole Day offline and proposes the next week after syncing", async ({
+  context,
+  page,
+}, testInfo) => {
+  await useWorkoutFixture(context, testInfo);
+  execFileSync(
+    "pnpm",
+    [
+      "exec",
+      "wrangler",
+      "d1",
+      "execute",
+      "setline",
+      "--local",
+      "--persist-to",
+      "/tmp/setline-e2e",
+      "--command",
+      `UPDATE program SET weeks = 3 WHERE id = 'e2e-program';
+       UPDATE cycle SET currentWeek = 2 WHERE id = 'e2e-cycle';
+       INSERT INTO workout_session
+         (id, ownerId, cycleId, dayId, week, status, startedAt, endedAt)
+       VALUES ('e2e-week1', 'e2e-owner', 'e2e-cycle', 'e2e-day', 1, 'completed', 0, 1);`,
+    ],
+    { stdio: "ignore" },
+  );
+  await page.goto("/");
+  await page.waitForLoadState("networkidle");
+  await context.setOffline(true);
+  await page.getByText("このDayをスキップ", { exact: true }).click();
+  await page.getByRole("button", { name: "選択したDayをスキップする" }).click();
+  await expect(
+    page.getByText("Week 2 / Day E2E / partially-completed", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "今から行う種目" }),
+  ).toHaveCount(0);
+  await context.setOffline(false);
+  await expect(page.getByText(/未同期|同期中/)).toHaveCount(0);
+  const nextWeek =
+    testInfo.project.name === "mobile"
+      ? page.getByRole("combobox", { name: "DAY / W3", exact: true })
+      : page.getByRole("heading", {
+          name: "Week 3 のトレーニング",
+          exact: true,
+        });
+  await expect(nextWeek).toBeVisible();
+  await page.reload();
+  await expect(nextWeek).toBeVisible();
+  await page
+    .getByRole("button", {
+      name: testInfo.project.name === "mobile" ? /START/ : "トレーニングを開始",
+    })
+    .click();
+  await expect(
+    page.getByRole("heading", {
+      name:
+        testInfo.project.name === "mobile" ? "今から行う種目" : "セッション",
+      exact: true,
+    }),
+  ).toBeVisible();
+});
+
+test("keeps the selected Day valid after skipping out of order", async ({
+  context,
+  page,
+}, testInfo) => {
+  await useWorkoutFixture(context, testInfo);
+  execFileSync(
+    "pnpm",
+    [
+      "exec",
+      "wrangler",
+      "d1",
+      "execute",
+      "setline",
+      "--local",
+      "--persist-to",
+      "/tmp/setline-e2e",
+      "--command",
+      `
+    UPDATE program SET dayCount = 2 WHERE id = 'e2e-program';
+    INSERT INTO program_day (id, programId, orderIndex, name)
+      VALUES ('e2e-day-other', 'e2e-program', 1, 'Day Other');
+    INSERT INTO exercise_slot
+      (id, dayId, orderIndex, name, setCount, repMin, repMax, targetRpe, restMinSeconds, restMaxSeconds, ruleId)
+      SELECT 'e2e-slot-other', 'e2e-day-other', orderIndex, name, setCount, repMin, repMax, targetRpe, restMinSeconds, restMaxSeconds, ruleId
+      FROM exercise_slot WHERE id = 'e2e-slot';
+    INSERT INTO cycle_slot_selection (id, cycleId, slotId, exerciseId, snapshot, createdAt)
+      SELECT 'e2e-selection-other', cycleId, 'e2e-slot-other', exerciseId, snapshot, createdAt
+      FROM cycle_slot_selection WHERE id = 'e2e-selection';
+    INSERT INTO cycle_target (id, cycleId, slotId, week, weightGrams, rep, targetRpe, approved, snapshot, createdAt)
+      SELECT 'e2e-target-other', cycleId, 'e2e-slot-other', week, weightGrams, rep, targetRpe, approved, snapshot, createdAt
+      FROM cycle_target WHERE id = 'e2e-target';
+  `,
+    ],
+    { stdio: "ignore" },
+  );
+  await page.goto("/");
+  await page.waitForLoadState("networkidle");
+  const day = page.getByRole("combobox", {
+    name: testInfo.project.name === "mobile" ? "DAY / W1" : "開始するDay",
+    exact: true,
+  });
+  await day.selectOption("e2e-day-other");
+  await page.getByText("このDayをスキップ", { exact: true }).click();
+  await page.getByRole("button", { name: "選択したDayをスキップする" }).click();
+  await expect(day).toHaveValue("e2e-day");
+  await expect(day.getByRole("option", { name: "Day Other" })).toHaveCount(0);
+  await expect(page.getByText(/W1 Day E2Eを全セットスキップ/)).toBeVisible();
+  await page.getByRole("button", { name: "選択したDayをスキップする" }).click();
+  await expect(
+    page.getByRole(
+      testInfo.project.name === "mobile" ? "combobox" : "heading",
+      {
+        name:
+          testInfo.project.name === "mobile"
+            ? "DAY / W2"
+            : "Week 2 のトレーニング",
+        exact: true,
+      },
+    ),
+  ).toBeVisible();
+});
+
 async function selectPopupNumber(
   page: Page,
   label: string,

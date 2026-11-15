@@ -13,6 +13,7 @@ const state = vi.hoisted(() => ({
   loseResponse: true,
   conflicts: [] as OfflineConflict[],
   responseStatus: "applied" as "applied" | "conflict",
+  transactions: 0,
 }));
 
 vi.mock("./indexed-db", () => ({
@@ -34,7 +35,16 @@ vi.mock("./indexed-db", () => ({
     );
   },
   saveDashboard: vi.fn(),
-  getOfflineDatabase: () => ({}),
+  getOfflineDatabase: () => ({
+    transaction: async (
+      _mode: string,
+      _tables: unknown[],
+      save: () => Promise<void>,
+    ) => {
+      state.transactions++;
+      await save();
+    },
+  }),
 }));
 
 vi.mock("#/server/offline-functions", () => ({
@@ -60,6 +70,61 @@ beforeEach(() => {
   state.calls = 0;
   state.loseResponse = true;
   state.responseStatus = "applied";
+  state.transactions = 0;
+});
+
+it("queues a whole Day skip together offline and retries without duplicating it", async () => {
+  vi.stubGlobal("navigator", { onLine: false });
+  try {
+    const { startOfflineWorkout, flushOutbox } = await import("./sync");
+    const template = {
+      id: crypto.randomUUID(),
+      ownerId: "owner-a",
+      cycleId: "cycle-a",
+      dayId: "lower-2",
+      dayName: "LOWER2",
+      dayOrderIndex: 3,
+      week: 2,
+      status: "in-progress" as const,
+      startedAt: 0,
+      endedAt: null,
+      restEndsAt: null,
+      revision: 0 as const,
+      review: null,
+      importSource: null,
+      sourceFingerprint: "a".repeat(64),
+      exercises: [],
+    };
+    await startOfflineWorkout(
+      {} as Parameters<typeof startOfflineWorkout>[0],
+      template,
+      { bodyWeightKg: null, sleep: null, fatigue: null },
+      true,
+    );
+    expect(state.transactions).toBe(1);
+    expect(state.calls).toBe(0);
+    expect(state.outbox.map((mutation) => mutation.operation)).toEqual([
+      "start-workout",
+      "update-workout",
+    ]);
+    expect(state.outbox[1].payload).toEqual({
+      sessionId: template.id,
+      action: "partial",
+      reason: "other",
+      note: "Day全体をスキップ",
+    });
+    expect(state.outbox[0].clientMutationId).not.toBe(
+      state.outbox[1].clientMutationId,
+    );
+    vi.stubGlobal("navigator", { onLine: true });
+    await flushOutbox();
+    expect(state.outbox).toHaveLength(2);
+    await flushOutbox();
+    expect(state.outbox).toHaveLength(0);
+    expect(state.transactions).toBe(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it("drains existing imported IDs and 60 following operations after a lost response", async () => {
