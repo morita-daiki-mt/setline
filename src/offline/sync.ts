@@ -6,6 +6,7 @@ import {
   type CachedWorkout,
   getDeviceIdentity,
   getOfflineDatabase,
+  listOfflineConflicts,
   listOutbox,
   type OfflineConflict,
   type OfflineMutation,
@@ -27,7 +28,9 @@ function notify() {
 
 export function subscribeSync(listener: SyncListener) {
   listeners.add(listener);
-  return () => listeners.delete(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 export function getSyncError() {
@@ -99,6 +102,7 @@ export async function flushOutbox() {
     const identity = await getDeviceIdentity();
     if (!identity) return;
     try {
+      syncError = "";
       while (true) {
         const mutations = (await listOutbox()).slice(0, 1);
         if (mutations.length === 0) break;
@@ -120,7 +124,8 @@ export async function flushOutbox() {
               id: result.clientMutationId,
               clientMutationId: result.clientMutationId,
               entityId: result.entityId,
-              message: result.message ?? "同期で競合しました",
+              message:
+                result.message ?? "この操作をサーバーに保存できませんでした",
               serverSnapshot: result.serverSnapshot ?? null,
               clientPayload:
                 mutations.find(
@@ -129,6 +134,8 @@ export async function flushOutbox() {
               createdAt: Date.now(),
             };
             await saveOfflineConflict(conflict);
+            syncError =
+              "保存できない操作がありました。端末の記録は保持されています。";
             blocked = true;
           } else {
             blocked = true;
@@ -136,7 +143,10 @@ export async function flushOutbox() {
         }
         if (blocked) break;
       }
-      syncError = "";
+      if ((await listOfflineConflicts()).length > 0) {
+        syncError =
+          "サーバーに保存できなかった記録があります。保存内容を確認してください。";
+      }
     } catch {
       syncError = "同期に失敗しました。通信を確認して再試行してください。";
     } finally {

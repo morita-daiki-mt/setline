@@ -233,13 +233,16 @@ interface SyncMutation {
 - UI操作ではIndexedDB更新とoutbox追加を同一transactionで行う
 - サーバーは `clientMutationId` にunique制約を持ち、再送を成功済みとして返す
 - mutationは順序どおり送る
-- `baseRevision`不一致は自動上書きせずconflictにする
+- `baseRevision`は旧クライアント互換のため受け付けるが、古いrevisionを理由に更新を拒否しない
+- セットと履歴の更新はD1 batchで原子的に保存し、後から保存された値を採用する
 - 同期成功後にだけoutboxから削除する
 - Service WorkerのBackground Syncだけに依存せず、操作後、online、visibility復帰でflushする
 
-### 端末引継ぎ
+### 複数端末からの保存
 
-引継ぎはオンライン必須とする。サーバーrevisionと端末の未同期件数を表示し、確認後にleaseを新端末へ移す。旧端末の未同期mutationは以後自動適用せず、隔離してユーザーへ通知する。
+編集端末のleaseによる制限と引き継ぎUIを設けない。
+旧lease、競合テーブルと移行APIは互換性のため残す。
+入力不正や適用できない状態の操作は記録を保持し、保存失敗として扱う。
 
 ## 10. PWAとタイマー
 

@@ -32,7 +32,20 @@ type SyncContext = {
   deviceId: string;
   operationId: string;
   occurredAt: number;
+  processingStartedAt: number;
 };
+
+export function syncMutationGuard(
+  db: D1Database,
+  clientMutationId: string,
+  processingStartedAt: number,
+) {
+  // The NOT NULL constraint rolls back stale attempts before any business writes.
+  return db
+    .prepare(`UPDATE sync_mutation SET status = NULL
+    WHERE clientMutationId = ? AND (status <> 'processing' OR createdAt <> ?)`)
+    .bind(clientMutationId, processingStartedAt);
+}
 
 async function commitWorkoutBatch(
   db: D1Database,
@@ -40,6 +53,9 @@ async function commitWorkoutBatch(
   statements: D1PreparedStatement[],
 ) {
   if (sync) {
+    statements.unshift(
+      syncMutationGuard(db, sync.operationId, sync.processingStartedAt),
+    );
     statements.push(
       db
         .prepare(`UPDATE sync_mutation SET status = 'applied', result = (
@@ -66,7 +82,8 @@ async function commitWorkoutBatch(
         .bind(Date.now(), Date.now(), sync.deviceId, sync.operationId),
     );
   }
-  return db.batch(statements);
+  const results = await db.batch(statements);
+  return sync ? results.slice(1) : results;
 }
 
 export type SelectionSnapshot = {
@@ -511,7 +528,7 @@ export async function startWorkoutForOwner(
   db: D1Database,
   ownerId: string,
   data: StartWorkoutInput,
-  sync?: { deviceId: string; operationId: string; occurredAt: number },
+  sync?: SyncContext,
 ) {
   const active = await first<{ id: string }>(
     db,
@@ -990,13 +1007,12 @@ export async function recordSetForOwner(
   db: D1Database,
   ownerId: string,
   data: RecordSetInput,
-  sync?: { deviceId: string; operationId: string; occurredAt: number },
+  sync?: SyncContext,
 ) {
   const row = await first<
     SetRow & {
       sessionId: string;
       sessionStatus: SessionStatus;
-      sessionRevision: number;
       exerciseSnapshot: string;
       recommendationSnapshot: string;
       hasNextPending: number;
@@ -1004,7 +1020,6 @@ export async function recordSetForOwner(
   >(
     db,
     `SELECT sl.*, se.sessionId, ws.status AS sessionStatus,
-            ws.revision AS sessionRevision,
             se.exerciseSnapshot, se.recommendationSnapshot,
             EXISTS (
               SELECT 1 FROM set_log next
@@ -1021,60 +1036,36 @@ export async function recordSetForOwner(
     ownerId,
   );
   if (!row) notFound("Set not found");
-  const lease = await first<{ deviceId: string }>(
-    db,
-    `SELECT sl.deviceId FROM session_lease sl
-     JOIN workout_session ws ON ws.id = sl.sessionId
-     WHERE sl.sessionId = ? AND ws.ownerId = ?`,
-    row.sessionId,
-    ownerId,
-  );
-  if (lease && lease.deviceId !== sync?.deviceId) {
-    conflict("The workout is being edited on another device");
-  }
-  if (
-    data.expectedRevision !== undefined &&
-    data.expectedRevision !== row.sessionRevision
-  ) {
-    conflict("The workout revision has changed");
-  }
   if (row.sessionStatus !== "in-progress") {
     conflict("The workout must be in progress");
   }
 
   const now = sync?.occurredAt ?? Date.now();
   if (data.action === "undo") {
-    if (row.status === "pending") badRequest("The set is already pending");
     const operationId = sync?.operationId ?? crypto.randomUUID();
     const results = await commitWorkoutBatch(db, sync, [
       db
         .prepare(
           `UPDATE workout_session SET restEndsAt = CASE
-             WHEN restEndsAt = ? THEN NULL ELSE restEndsAt END,
+             WHEN restEndsAt = (SELECT restEndsAt FROM set_log WHERE id = ?)
+             THEN NULL ELSE restEndsAt END,
            revision = revision + 1, operationId = ?
            WHERE id = ? AND ownerId = ? AND status = 'in-progress'
-             AND revision = ? AND EXISTS (
+             AND EXISTS (
                SELECT 1 FROM set_log sl
                JOIN session_exercise se ON se.id = sl.sessionExerciseId
-               WHERE sl.id = ? AND sl.status <> 'pending'
+               WHERE sl.id = ?
                  AND se.sessionId = workout_session.id
              )`,
         )
-        .bind(
-          row.restEndsAt,
-          operationId,
-          row.sessionId,
-          ownerId,
-          row.sessionRevision,
-          row.id,
-        ),
+        .bind(row.id, operationId, row.sessionId, ownerId, row.id),
       db
         .prepare(
           `UPDATE set_log SET status = 'pending', actualWeightGrams = NULL,
            actualRep = NULL, leftRep = NULL, rightRep = NULL, rpe = NULL,
            restEndsAt = NULL, completedAt = NULL, skipReason = NULL,
            skipNote = NULL, operationId = ?
-           WHERE id = ? AND status <> 'pending' AND EXISTS (
+           WHERE id = ? AND EXISTS (
              SELECT 1 FROM workout_session
              WHERE id = ? AND operationId = ?
            )`,
@@ -1091,9 +1082,6 @@ export async function recordSetForOwner(
     return { restEndsAt: null };
   }
 
-  if (row.status !== (data.action === "edit" ? "completed" : "pending")) {
-    conflict("The set status has changed");
-  }
   if (data.action === "skip") {
     if (!data.skipReason) badRequest("A skip reason is required");
     if (data.skipReason === "other" && !data.skipNote) {
@@ -1103,21 +1091,26 @@ export async function recordSetForOwner(
     const results = await commitWorkoutBatch(db, sync, [
       db
         .prepare(
-          `UPDATE workout_session SET revision = revision + 1, operationId = ?
+          `UPDATE workout_session SET restEndsAt = CASE
+             WHEN restEndsAt = (SELECT restEndsAt FROM set_log WHERE id = ?)
+             THEN NULL ELSE restEndsAt END,
+           revision = revision + 1, operationId = ?
            WHERE id = ? AND ownerId = ? AND status = 'in-progress'
-             AND revision = ? AND EXISTS (
+             AND EXISTS (
                SELECT 1 FROM set_log sl
                JOIN session_exercise se ON se.id = sl.sessionExerciseId
-               WHERE sl.id = ? AND sl.status = 'pending'
+               WHERE sl.id = ?
                  AND se.sessionId = workout_session.id
              )`,
         )
-        .bind(operationId, row.sessionId, ownerId, row.sessionRevision, row.id),
+        .bind(row.id, operationId, row.sessionId, ownerId, row.id),
       db
         .prepare(
           `UPDATE set_log SET status = 'skipped', completedAt = ?,
+           actualWeightGrams = NULL, actualRep = NULL, leftRep = NULL,
+           rightRep = NULL, rpe = NULL, restEndsAt = NULL,
            skipReason = ?, skipNote = ?, operationId = ?
-           WHERE id = ? AND status = 'pending' AND EXISTS (
+           WHERE id = ? AND EXISTS (
              SELECT 1 FROM workout_session
              WHERE id = ? AND operationId = ?
            )`,
@@ -1205,10 +1198,10 @@ export async function recordSetForOwner(
         `UPDATE workout_session SET ${sessionRestUpdate}
          revision = revision + 1, operationId = ?
          WHERE id = ? AND ownerId = ? AND status = 'in-progress'
-           AND revision = ? AND EXISTS (
+           AND EXISTS (
              SELECT 1 FROM set_log sl
              JOIN session_exercise se ON se.id = sl.sessionExerciseId
-           WHERE sl.id = ? AND sl.status = ?
+           WHERE sl.id = ?
                AND se.sessionId = workout_session.id
            )`,
       )
@@ -1217,16 +1210,15 @@ export async function recordSetForOwner(
         operationId,
         row.sessionId,
         ownerId,
-        row.sessionRevision,
         row.id,
-        data.action === "edit" ? "completed" : "pending",
       ),
     db
       .prepare(
         `UPDATE set_log SET status = 'completed', actualWeightGrams = ?,
-         actualRep = ?, leftRep = ?, rightRep = ?, rpe = ?, restEndsAt = ?,
+         actualRep = ?, leftRep = ?, rightRep = ?, rpe = ?,
+         restEndsAt = ${data.action === "edit" ? "restEndsAt" : "?"},
          completedAt = ?, skipReason = NULL, skipNote = NULL, operationId = ?
-         WHERE id = ? AND status = ? AND EXISTS (
+         WHERE id = ? AND EXISTS (
            SELECT 1 FROM workout_session
            WHERE id = ? AND operationId = ?
          )`,
@@ -1237,11 +1229,10 @@ export async function recordSetForOwner(
         unilateral ? leftRep : null,
         unilateral ? rightRep : null,
         row.kind === "work" ? data.rpe : null,
-        restEndsAt,
+        ...(data.action === "edit" ? [] : [restEndsAt]),
         data.action === "edit" ? row.completedAt : now,
         operationId,
         row.id,
-        data.action === "edit" ? "completed" : "pending",
         row.sessionId,
         operationId,
       ),
@@ -1309,29 +1300,46 @@ function recalculateCycleStatement(
     .bind(cycleId, cycleId, sessionId, operationId);
 }
 
+class WorkoutWriteRace extends Error {
+  constructor(readonly status: SessionStatus) {
+    super("Workout changed during save");
+  }
+}
+
 export async function updateWorkoutForOwner(
   db: D1Database,
   ownerId: string,
   data: UpdateWorkoutInput,
-  sync?: { deviceId: string; operationId: string; occurredAt: number },
+  sync?: SyncContext,
+) {
+  let expectedStatus: SessionStatus | undefined;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await applyWorkoutUpdateForOwner(
+        db,
+        ownerId,
+        data,
+        sync,
+        expectedStatus,
+      );
+    } catch (error) {
+      if (!(error instanceof WorkoutWriteRace)) throw error;
+      expectedStatus = error.status;
+    }
+  }
+  throw new Error("Workout changed during save; retry the operation");
+}
+
+async function applyWorkoutUpdateForOwner(
+  db: D1Database,
+  ownerId: string,
+  data: UpdateWorkoutInput,
+  sync?: SyncContext,
+  expectedStatus?: SessionStatus,
 ) {
   const session = await ownedSession(db, ownerId, data.sessionId);
-  const lease = await first<{ deviceId: string }>(
-    db,
-    `SELECT sl.deviceId FROM session_lease sl
-     JOIN workout_session ws ON ws.id = sl.sessionId
-     WHERE sl.sessionId = ? AND ws.ownerId = ?`,
-    session.id,
-    ownerId,
-  );
-  if (lease && lease.deviceId !== sync?.deviceId) {
-    conflict("The workout is being edited on another device");
-  }
-  if (
-    data.expectedRevision !== undefined &&
-    data.expectedRevision !== session.revision
-  ) {
-    conflict("The workout revision has changed");
+  if (expectedStatus !== undefined && session.status !== expectedStatus) {
+    conflict("Workout status has changed");
   }
   const now = sync?.occurredAt ?? Date.now();
 
@@ -1383,7 +1391,7 @@ export async function updateWorkoutForOwner(
       );
     }
     const results = await commitWorkoutBatch(db, sync, statements);
-    if (!results[0]?.meta.changes) conflict("Workout status has changed");
+    if (!results[0]?.meta.changes) throw new WorkoutWriteRace(session.status);
     return { status: session.status, restEndsAt };
   }
 
@@ -1407,7 +1415,7 @@ export async function updateWorkoutForOwner(
           session.revision,
         ),
     ]);
-    if (!result?.meta.changes) conflict("Workout status has changed");
+    if (!result?.meta.changes) throw new WorkoutWriteRace(session.status);
     return { status: next, restEndsAt: null };
   }
 
@@ -1487,7 +1495,7 @@ export async function updateWorkoutForOwner(
       }
       throw error;
     }
-    if (!results[0]?.meta.changes) conflict("Workout status has changed");
+    if (!results[0]?.meta.changes) throw new WorkoutWriteRace(session.status);
     return { status: "cancelled", restEndsAt: null };
   }
 
@@ -1546,7 +1554,7 @@ export async function updateWorkoutForOwner(
           )
           .bind(session.id, session.id, ownerId, operationId),
       ]);
-      if (!results[0]?.meta.changes) conflict("Workout status has changed");
+      if (!results[0]?.meta.changes) throw new WorkoutWriteRace(session.status);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (message.includes("UNIQUE constraint failed")) {
@@ -1662,9 +1670,7 @@ export async function updateWorkoutForOwner(
       .bind(session.id, session.id, ownerId, operationId),
   );
   const results = await commitWorkoutBatch(db, sync, statements);
-  if (!results[0]?.meta.changes) {
-    conflict("The workout or set status has changed");
-  }
+  if (!results[0]?.meta.changes) throw new WorkoutWriteRace(session.status);
   return { status, restEndsAt: null };
 }
 
@@ -1856,10 +1862,9 @@ export async function updateHistoryForOwner(
       .prepare(
         `UPDATE workout_session SET revision = revision + 1, operationId = ?
          WHERE id = ? AND ownerId = ?
-           AND status IN ('completed', 'partially-completed')
-           AND revision = ?`,
+           AND status IN ('completed', 'partially-completed')`,
       )
-      .bind(operationId, session.id, ownerId, data.expectedRevision),
+      .bind(operationId, session.id, ownerId),
     ...setStatements,
     db
       .prepare(

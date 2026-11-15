@@ -1447,7 +1447,7 @@ describe("online workout session core", () => {
     expect(result.restEndsAt).toBeLessThanOrEqual(Date.now() + 30000);
   });
 
-  it("synchronizes a set idempotently and stores stale revisions as conflicts", async () => {
+  it("synchronizes idempotently and lets later writes from either device overwrite stale revisions", async () => {
     const value = fixture();
     currentDb = value.db;
     const started = await startWorkoutForOwner(value.DB, "owner-a", {
@@ -1518,39 +1518,102 @@ describe("online workout session core", () => {
       status: "applied",
       revision: 1,
     });
-    await expect(
-      updateWorkoutForOwner(value.DB, "owner-a", {
-        sessionId: started.sessionId,
-        action: "pause",
-      }),
-    ).rejects.toMatchObject({ status: 409 });
 
+    value.db
+      .prepare(
+        "INSERT INTO session_lease (sessionId, deviceId, revision, updatedAt) VALUES (?, ?, 1, 0)",
+      )
+      .run(started.sessionId, deviceId);
     const stale = {
       ...mutation,
       clientMutationId: "00000000-0000-4000-8000-000000000012",
+      deviceId: "00000000-0000-4000-8000-000000000002",
+      occurredAt: "2026-01-01T00:00:00.000Z",
+      payload: { ...mutation.payload, weightKg: 30, rep: 6 },
     };
-    const following = {
-      ...mutation,
-      clientMutationId: "00000000-0000-4000-8000-000000000013",
-      baseRevision: 1,
-      payload: { ...mutation.payload, action: "undo" as const },
-    };
-    const conflicted = await syncMutationsForOwner(value.DB, "owner-a", {
-      deviceId,
-      deviceName: "Test browser",
-      mutations: [stale, following],
+    const overwritten = await syncMutationsForOwner(value.DB, "owner-a", {
+      deviceId: stale.deviceId,
+      deviceName: "Other browser",
+      mutations: [stale],
     });
-    expect(conflicted.results).toHaveLength(1);
-    expect(conflicted.results[0]).toMatchObject({ status: "conflict" });
-    expect(
-      value.db.prepare("SELECT COUNT(*) AS count FROM sync_conflict").get(),
-    ).toEqual({ count: 1 });
+    expect(overwritten.results[0]).toMatchObject({
+      status: "applied",
+      revision: 2,
+    });
     expect(
       value.db
         .prepare(
-          "SELECT COUNT(*) AS count FROM sync_mutation WHERE clientMutationId = ?",
+          "SELECT actualWeightGrams, actualRep FROM set_log WHERE id = ?",
         )
-        .get(following.clientMutationId),
+        .get(set?.id ?? ""),
+    ).toEqual({ actualWeightGrams: 30000, actualRep: 6 });
+    await recordSetForOwner(value.DB, "owner-a", {
+      sessionId: started.sessionId,
+      setId: mutation.entityId,
+      expectedRevision: 0,
+      action: "skip",
+      skipReason: "time",
+    });
+    expect(
+      value.db
+        .prepare(
+          "SELECT status, actualWeightGrams, rpe, restEndsAt FROM set_log WHERE id = ?",
+        )
+        .get(mutation.entityId),
+    ).toEqual({
+      status: "skipped",
+      actualWeightGrams: null,
+      rpe: null,
+      restEndsAt: null,
+    });
+    await recordSetForOwner(value.DB, "owner-a", {
+      sessionId: started.sessionId,
+      setId: mutation.entityId,
+      expectedRevision: 0,
+      action: "complete",
+      weightKg: 25,
+      rep: 7,
+      rpe: 8,
+    });
+    expect(
+      value.db
+        .prepare(
+          "SELECT status, actualWeightGrams, skipReason FROM set_log WHERE id = ?",
+        )
+        .get(mutation.entityId),
+    ).toEqual({
+      status: "completed",
+      actualWeightGrams: 25000,
+      skipReason: null,
+    });
+    const following = {
+      ...mutation,
+      clientMutationId: crypto.randomUUID(),
+      payload: { ...mutation.payload, action: "undo" as const },
+    };
+    const undone = await syncMutationsForOwner(value.DB, "owner-a", {
+      deviceId,
+      deviceName: "Original browser",
+      mutations: [following],
+    });
+    expect(undone.results[0]).toMatchObject({ status: "applied", revision: 5 });
+    expect(
+      value.db
+        .prepare("SELECT status, actualWeightGrams FROM set_log WHERE id = ?")
+        .get(set?.id ?? ""),
+    ).toEqual({ status: "pending", actualWeightGrams: null });
+    await updateWorkoutForOwner(value.DB, "owner-a", {
+      sessionId: started.sessionId,
+      action: "pause",
+      expectedRevision: 0,
+    });
+    expect(
+      value.db
+        .prepare("SELECT status FROM workout_session WHERE id = ?")
+        .get(started.sessionId),
+    ).toEqual({ status: "paused" });
+    expect(
+      value.db.prepare("SELECT COUNT(*) AS count FROM sync_conflict").get(),
     ).toEqual({ count: 0 });
   });
 
@@ -1645,7 +1708,7 @@ describe("online workout session core", () => {
     expect(result.results[0]).toMatchObject({ status: "applied", revision: 1 });
   });
 
-  it("moves a lease only at the expected synchronized revision", async () => {
+  it("supports legacy lease transfers at the expected synchronized revision", async () => {
     const value = fixture();
     currentDb = value.db;
     const started = await startWorkoutForOwner(value.DB, "owner-a", {
@@ -1680,6 +1743,11 @@ describe("online workout session core", () => {
         },
       ],
     });
+    value.db
+      .prepare(
+        "INSERT INTO session_lease (sessionId, deviceId, revision, updatedAt) VALUES (?, ?, 1, 0)",
+      )
+      .run(started.sessionId, sourceDeviceId);
     const targetDeviceId = "00000000-0000-4000-8000-000000000023";
     await expect(
       transferSessionLeaseForOwner(value.DB, "owner-a", {
@@ -2204,25 +2272,27 @@ describe("online workout session core", () => {
         rpe: 8,
       });
 
-      await expect(
-        updateHistoryForOwner(
-          DB,
-          "owner-a",
-          updateHistoryInputSchema.parse({
-            sessionId: started.sessionId,
-            expectedRevision: detail.revision,
-            sets: [
-              {
-                setId: set.id,
-                status: "completed",
-                weightKg: 22,
-                rep: 8,
-                rpe: 8,
-              },
-            ],
-          }),
-        ),
-      ).rejects.toMatchObject({ status: 409 });
+      const overwritten = await updateHistoryForOwner(
+        DB,
+        "owner-a",
+        updateHistoryInputSchema.parse({
+          sessionId: started.sessionId,
+          expectedRevision: detail.revision,
+          sets: [
+            {
+              setId: set.id,
+              status: "completed",
+              weightKg: 22,
+              rep: 8,
+              rpe: 8,
+            },
+          ],
+        }),
+      );
+      expect(
+        overwritten.exercises[0]?.sets.find((item) => item.id === set.id)
+          ?.actualWeightGrams,
+      ).toBe(22000);
     });
 
     it("preserves imported missing timestamps and rejects incomplete work edits", async () => {
@@ -2764,7 +2834,7 @@ it("starts and returns conflicts for 32 exercises within D1 query and binding li
         operation: "update-workout",
         baseRevision: 99,
         occurredAt: new Date().toISOString(),
-        payload: { sessionId: template.id, action: "pause" },
+        payload: { sessionId: template.id, action: "restore" },
       },
     ],
   });
@@ -2784,4 +2854,275 @@ it("starts and returns conflicts for 32 exercises within D1 query and binding li
       exercise.sets.every((set) => set.sessionExerciseId === exercise.id),
     ).toBe(true);
   }
+});
+
+it.each([
+  "skip",
+  "undo",
+] as const)("clears current REST when %s races with completion", async (action) => {
+  const { db, DB } = fixture();
+  currentDb = db;
+  const started = await startWorkoutForOwner(DB, "owner-a", {
+    dayId: "day-1",
+    readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
+  });
+  const dashboard = await getWorkoutDashboardForOwner(DB, "owner-a");
+  const set = dashboard.activeSession?.exercises[0]?.sets.find(
+    (s) => s.kind === "work",
+  );
+  if (!set) throw new Error("Expected work set");
+  let once = false;
+  const raced = {
+    ...DB,
+    batch: async (statements: D1PreparedStatement[]) => {
+      if (!once) {
+        once = true;
+        await recordSetForOwner(DB, "owner-a", {
+          sessionId: started.sessionId,
+          setId: set.id,
+          action: "complete",
+          weightKg: 20,
+          rep: 5,
+          rpe: 8,
+        });
+      }
+      return DB.batch(statements);
+    },
+  } as D1Database;
+  await recordSetForOwner(raced, "owner-a", {
+    sessionId: started.sessionId,
+    setId: set.id,
+    action,
+    skipReason: "time",
+  });
+  const row = db
+    .prepare("SELECT status, restEndsAt FROM set_log WHERE id = ?")
+    .get(set.id);
+  const session = db
+    .prepare("SELECT restEndsAt FROM workout_session WHERE id = ?")
+    .get(started.sessionId);
+
+  expect(row).toEqual({
+    status: action === "skip" ? "skipped" : "pending",
+    restEndsAt: null,
+  });
+  expect(session?.restEndsAt).toBeNull();
+});
+it("retries a pause against a concurrent set save", async () => {
+  const { db, DB } = fixture();
+  currentDb = db;
+  const started = await startWorkoutForOwner(DB, "owner-a", {
+    dayId: "day-1",
+    readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
+  });
+  const d = await getWorkoutDashboardForOwner(DB, "owner-a");
+  const set = d.activeSession?.exercises[0]?.sets.find(
+    (s) => s.kind === "work",
+  );
+  if (!set) throw new Error("Expected work set");
+  let once = false;
+  const raced = {
+    ...DB,
+    batch: async (statements: D1PreparedStatement[]) => {
+      if (!once) {
+        once = true;
+        await recordSetForOwner(DB, "owner-a", {
+          sessionId: started.sessionId,
+          setId: set.id,
+          action: "complete",
+          weightKg: 20,
+          rep: 5,
+          rpe: 8,
+        });
+      }
+      return DB.batch(statements);
+    },
+  } as D1Database;
+  const deviceId = crypto.randomUUID();
+  const mutation = {
+    clientMutationId: crypto.randomUUID(),
+    deviceId,
+    entityType: "workout" as const,
+    entityId: started.sessionId,
+    operation: "update-workout" as const,
+    baseRevision: 0,
+    occurredAt: new Date().toISOString(),
+    payload: { sessionId: started.sessionId, action: "pause" },
+  };
+  const result = await syncMutationsForOwner(raced, "owner-a", {
+    deviceId,
+    deviceName: "test",
+    mutations: [mutation],
+  });
+  const retry = await syncMutationsForOwner(DB, "owner-a", {
+    deviceId,
+    deviceName: "test",
+    mutations: [mutation],
+  });
+
+  expect(result.results[0].status).toBe("applied");
+  expect(retry.results[0].status).toBe("applied");
+  expect(
+    db
+      .prepare("SELECT status FROM workout_session WHERE id=?")
+      .get(started.sessionId),
+  ).toEqual({ status: "paused" });
+});
+
+it("prevents an expired processing request from overwriting a newer save", async () => {
+  const { db, DB } = fixture();
+  currentDb = db;
+  const started = await startWorkoutForOwner(DB, "owner-a", {
+    dayId: "day-1",
+    readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
+  });
+  const d = await getWorkoutDashboardForOwner(DB, "owner-a");
+  const set = d.activeSession?.exercises[0]?.sets.find(
+    (s) => s.kind === "work",
+  );
+  if (!set) throw new Error("Expected work set");
+  const deviceId = crypto.randomUUID();
+  const mutation = {
+    clientMutationId: crypto.randomUUID(),
+    deviceId,
+    entityType: "set" as const,
+    entityId: set.id,
+    operation: "record-set" as const,
+    baseRevision: 0,
+    occurredAt: new Date().toISOString(),
+    payload: {
+      sessionId: started.sessionId,
+      setId: set.id,
+      action: "complete",
+      weightKg: 20,
+      rep: 5,
+      rpe: 8,
+    },
+  };
+  let once = false;
+  const raced = {
+    ...DB,
+    batch: async (statements: D1PreparedStatement[]) => {
+      if (!once) {
+        once = true;
+        db.prepare(
+          "UPDATE sync_mutation SET createdAt = ? WHERE clientMutationId=?",
+        ).run(Date.now() - 61000, mutation.clientMutationId);
+        await syncMutationsForOwner(DB, "owner-a", {
+          deviceId,
+          deviceName: "test",
+          mutations: [mutation],
+        });
+        await recordSetForOwner(DB, "owner-a", {
+          sessionId: started.sessionId,
+          setId: set.id,
+          action: "complete",
+          weightKg: 30,
+          rep: 6,
+          rpe: 8,
+        });
+      }
+      return DB.batch(statements);
+    },
+  } as D1Database;
+  await syncMutationsForOwner(raced, "owner-a", {
+    deviceId,
+    deviceName: "test",
+    mutations: [mutation],
+  });
+  const result = db
+    .prepare("SELECT actualWeightGrams FROM set_log WHERE id=?")
+    .get(set.id);
+  expect(result).toEqual({ actualWeightGrams: 30000 });
+  expect(
+    db
+      .prepare("SELECT revision FROM workout_session WHERE id=?")
+      .get(started.sessionId),
+  ).toEqual({ revision: 2 });
+});
+
+it.each([
+  "skip",
+  "undo",
+] as const)("preserves adjusted REST during an edit so %s can clear it", async (action) => {
+  const { db, DB } = fixture();
+  currentDb = db;
+  const { sessionId } = await startWorkoutForOwner(DB, "owner-a", {
+    dayId: "day-1",
+    readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
+  });
+  const dashboard = await getWorkoutDashboardForOwner(DB, "owner-a");
+  const set = dashboard.activeSession?.exercises[0]?.sets.find(
+    (set) => set.kind === "work",
+  );
+  if (!set) throw new Error("Expected work set");
+  const completed = await recordSetForOwner(DB, "owner-a", {
+    sessionId,
+    setId: set.id,
+    action: "complete",
+    weightKg: 20,
+    rep: 5,
+    rpe: 8,
+  });
+  if (completed.restEndsAt === null) throw new Error("Expected REST timer");
+  let adjusted = false;
+  const raced = {
+    ...DB,
+    batch: async (statements: D1PreparedStatement[]) => {
+      if (!adjusted) {
+        adjusted = true;
+        await updateWorkoutForOwner(DB, "owner-a", {
+          sessionId,
+          action: "adjust-rest",
+          restDeltaSeconds: 30,
+        });
+      }
+      return DB.batch(statements);
+    },
+  } as D1Database;
+  await recordSetForOwner(raced, "owner-a", {
+    sessionId,
+    setId: set.id,
+    action: "edit",
+    weightKg: 25,
+    rep: 6,
+    rpe: 9,
+  });
+  const deadline = completed.restEndsAt + 30000;
+  expect(
+    db
+      .prepare("SELECT restEndsAt FROM workout_session WHERE id = ?")
+      .get(sessionId),
+  ).toEqual({ restEndsAt: deadline });
+  expect(
+    db
+      .prepare(
+        "SELECT restEndsAt, actualWeightGrams, actualRep, rpe FROM set_log WHERE id = ?",
+      )
+      .get(set.id),
+  ).toEqual({
+    restEndsAt: deadline,
+    actualWeightGrams: 25000,
+    actualRep: 6,
+    rpe: 9,
+  });
+  await recordSetForOwner(DB, "owner-a", {
+    sessionId,
+    setId: set.id,
+    action,
+    skipReason: "time",
+  });
+  expect(
+    db
+      .prepare("SELECT restEndsAt FROM workout_session WHERE id = ?")
+      .get(sessionId),
+  ).toEqual({ restEndsAt: null });
+  expect(
+    db
+      .prepare("SELECT status, restEndsAt FROM set_log WHERE id = ?")
+      .get(set.id),
+  ).toEqual({
+    status: action === "skip" ? "skipped" : "pending",
+    restEndsAt: null,
+  });
 });

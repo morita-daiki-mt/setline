@@ -20,6 +20,7 @@ import {
   recordSetForOwner,
   type SelectionSnapshot,
   startWorkoutForOwner,
+  syncMutationGuard,
   updateWorkoutForOwner,
 } from "./workout-functions";
 
@@ -120,7 +121,7 @@ function conflict(message: string): never {
 
 function responseMessage(error: unknown) {
   if (error instanceof Response && error.status === 409) {
-    return "同期地点が変わったため競合しました";
+    return "記録の状態が変わったため、この操作を保存できませんでした";
   }
   if (
     error instanceof Response &&
@@ -408,57 +409,6 @@ async function ownedSession(
   );
 }
 
-async function claimLease(
-  db: D1Database,
-  ownerId: string,
-  sessionId: string,
-  deviceId: string,
-  expectedRevision: number,
-) {
-  const session = await ownedSession(db, ownerId, sessionId);
-  if (!session) badRequest("Workout session is not available");
-  if (session.revision !== expectedRevision) {
-    conflict("The workout revision has changed");
-  }
-  const lease = await first<{ deviceId: string; revision: number }>(
-    db,
-    `SELECT sl.deviceId, sl.revision FROM session_lease sl
-     JOIN workout_session ws ON ws.id = sl.sessionId
-     WHERE sl.sessionId = ? AND ws.ownerId = ?`,
-    sessionId,
-    ownerId,
-  );
-  if (lease && lease.deviceId !== deviceId) {
-    conflict("The workout is being edited on another device");
-  }
-  if (lease) {
-    if (lease.revision !== expectedRevision) {
-      conflict("The workout lease revision has changed");
-    }
-    return false;
-  }
-  const inserted = await db
-    .prepare(
-      `INSERT INTO session_lease (sessionId, deviceId, revision, updatedAt)
-         SELECT id, ?, revision, ? FROM workout_session
-         WHERE id = ? AND ownerId = ? AND revision = ?
-         ON CONFLICT(sessionId) DO NOTHING`,
-    )
-    .bind(deviceId, Date.now(), sessionId, ownerId, expectedRevision)
-    .run();
-  {
-    const current = await first<{ deviceId: string }>(
-      db,
-      "SELECT deviceId FROM session_lease WHERE sessionId = ?",
-      sessionId,
-    );
-    if (!current || current.deviceId !== deviceId) {
-      conflict("The workout is being edited on another device");
-    }
-  }
-  return Boolean(inserted.meta.changes);
-}
-
 function parsePayload(mutation: SyncMutation) {
   if (mutation.operation === "start-workout") {
     if (mutation.entityType !== "workout") badRequest("Invalid sync target");
@@ -516,6 +466,7 @@ async function storeConflict(
   mutation: SyncMutation,
   sessionId: string | null,
   error: unknown,
+  processingStartedAt: number,
 ) {
   const now = Date.now();
   const snapshot = JSON.stringify(await syncSnapshot(db, ownerId, sessionId));
@@ -525,6 +476,7 @@ async function storeConflict(
     serverSnapshot: JSON.parse(snapshot),
   });
   await db.batch([
+    syncMutationGuard(db, mutation.clientMutationId, processingStartedAt),
     db
       .prepare(
         `UPDATE sync_mutation SET status = 'conflict', result = ?
@@ -615,6 +567,7 @@ async function applyMutation(
   mutation: SyncMutation,
   deviceId: string,
 ) {
+  let processingStartedAt = Date.now();
   const existing = await first<SyncMutationRow>(
     db,
     `SELECT clientMutationId, ownerId, deviceId, entityType, entityId,
@@ -667,19 +620,25 @@ async function applyMutation(
         status: "processing" as const,
       };
     }
+    processingStartedAt = Math.max(Date.now(), existing.createdAt + 1);
     const claimed = await db
       .prepare(
         `UPDATE sync_mutation SET createdAt = ?
          WHERE clientMutationId = ? AND ownerId = ? AND status = 'processing'
            AND createdAt = ?`,
       )
-      .bind(Date.now(), mutation.clientMutationId, ownerId, existing.createdAt)
+      .bind(
+        processingStartedAt,
+        mutation.clientMutationId,
+        ownerId,
+        existing.createdAt,
+      )
       .run();
     if (!claimed.meta.changes)
       return applyMutation(db, ownerId, mutation, deviceId);
   }
 
-  const now = Date.now();
+  const now = processingStartedAt;
   if (!existing) {
     const inserted = await db
       .prepare(
@@ -707,7 +666,6 @@ async function applyMutation(
   }
 
   let sessionId: string | null = null;
-  let claimedLease = false;
   try {
     const parsed = parsePayload(mutation);
     sessionId = parsed.sessionId;
@@ -725,28 +683,24 @@ async function applyMutation(
         deviceId,
         operationId: mutation.clientMutationId,
         occurredAt: Date.parse(mutation.occurredAt),
+        processingStartedAt,
       });
       const started = await ownedSession(db, ownerId, sessionId);
       if (!started) badRequest("The workout could not be created");
     } else {
-      claimedLease = await claimLease(
-        db,
-        ownerId,
-        sessionId,
-        deviceId,
-        mutation.baseRevision,
-      );
       if (parsed.kind === "record-set") {
         await recordSetForOwner(db, ownerId, parsed.data, {
           deviceId,
           operationId: mutation.clientMutationId,
           occurredAt: Date.parse(mutation.occurredAt),
+          processingStartedAt,
         });
       } else {
         await updateWorkoutForOwner(db, ownerId, parsed.data, {
           deviceId,
           operationId: mutation.clientMutationId,
           occurredAt: Date.parse(mutation.occurredAt),
+          processingStartedAt,
         });
       }
     }
@@ -759,21 +713,30 @@ async function applyMutation(
     );
     if (!applied) throw new Error("Applied mutation state is missing");
     return applied;
-  } catch (error) {
-    if (claimedLease) {
-      await db
-        .prepare(
-          `DELETE FROM session_lease WHERE sessionId = ? AND deviceId = ?
-           AND revision = ?`,
-        )
-        .bind(sessionId, deviceId, mutation.baseRevision)
-        .run();
-    }
+  } catch (caught) {
+    let error = caught;
     if (
       error instanceof Response &&
       (error.status === 400 || error.status === 404 || error.status === 409)
     ) {
-      return storeConflict(db, ownerId, mutation, sessionId, error);
+      try {
+        return await storeConflict(
+          db,
+          ownerId,
+          mutation,
+          sessionId,
+          error,
+          processingStartedAt,
+        );
+      } catch (failure) {
+        error = failure;
+      }
+    }
+    if (
+      error instanceof Error &&
+      error.message.includes("NOT NULL constraint failed: sync_mutation.status")
+    ) {
+      return applyMutation(db, ownerId, mutation, deviceId);
     }
     throw error;
   }

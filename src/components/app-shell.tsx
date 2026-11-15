@@ -10,12 +10,7 @@ import {
 } from "@tabler/icons-react";
 import { Link, useRouterState } from "@tanstack/react-router";
 import { type ComponentType, type ReactNode, useEffect, useState } from "react";
-import { unwrapServerResponse } from "#/lib/server-response";
-import {
-  getDeviceIdentity,
-  getOutboxCount,
-  listOfflineConflicts,
-} from "#/offline/indexed-db";
+import { getOutboxCount, listOfflineConflicts } from "#/offline/indexed-db";
 import {
   flushOutbox,
   getSyncError,
@@ -24,10 +19,6 @@ import {
   startSyncListeners,
   subscribeSync,
 } from "#/offline/sync";
-import {
-  getOfflineBootstrap,
-  transferSessionLease,
-} from "#/server/offline-functions";
 
 interface NavigationItem {
   label: string;
@@ -70,7 +61,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <Brand />
         </header>
         <SyncStatus />
-        <LeaseStatus />
+        <SavedSyncFailures />
         <main className="px-4 py-6 pb-28 has-[.sp-workout-screen]:pb-8 md:px-8 md:py-10">
           {children}
         </main>
@@ -85,10 +76,6 @@ export function AppShell({ children }: { children: ReactNode }) {
 function SyncStatus() {
   const [online, setOnline] = useState(false);
   const [outboxCount, setOutboxCount] = useState(0);
-  const [conflictCount, setConflictCount] = useState(0);
-  const [conflicts, setConflicts] = useState<
-    Awaited<ReturnType<typeof listOfflineConflicts>>
-  >([]);
   const [error, setError] = useState("");
   const [syncing, setSyncing] = useState(false);
 
@@ -97,13 +84,7 @@ function SyncStatus() {
       setOnline(isBrowserOnline());
       setError(getSyncError());
       setSyncing(isSyncing());
-      void Promise.all([getOutboxCount(), listOfflineConflicts()]).then(
-        ([pending, conflicts]) => {
-          setOutboxCount(pending);
-          setConflictCount(conflicts.length);
-          setConflicts(conflicts);
-        },
-      );
+      void getOutboxCount().then(setOutboxCount);
     };
     update();
     const unsubscribe = subscribeSync(update);
@@ -151,42 +132,16 @@ function SyncStatus() {
           <IconAlertTriangle aria-hidden="true" size={16} stroke={1.75} />
           {error}
         </p>
-        <button
-          className="min-h-9 rounded-md border border-[var(--danger)] px-2"
-          type="button"
-          onClick={() => void retry()}
-        >
-          再試行
-        </button>
+        {outboxCount > 0 ? (
+          <button
+            className="min-h-9 rounded-md border border-[var(--danger)] px-2"
+            type="button"
+            onClick={() => void retry()}
+          >
+            再試行
+          </button>
+        ) : null}
       </div>
-    );
-  }
-  if (conflictCount > 0) {
-    return (
-      <details className="border-b border-[var(--danger)] px-4 py-2 text-xs text-[var(--danger)] md:px-8">
-        <summary>
-          <IconAlertTriangle aria-hidden="true" size={16} stroke={1.75} />
-          競合あり（{conflictCount}件）
-        </summary>
-        {conflicts.map((conflict) => (
-          <section key={conflict.id} className="mt-2">
-            <p>{conflict.message}（端末の記録は保存されています）</p>
-            <details>
-              <summary>端末の記録とサーバーの状態</summary>
-              <pre className="overflow-auto whitespace-pre-wrap">
-                {JSON.stringify(
-                  {
-                    client: conflict.clientPayload,
-                    server: conflict.serverSnapshot,
-                  },
-                  null,
-                  2,
-                )}
-              </pre>
-            </details>
-          </section>
-        ))}
-      </details>
     );
   }
   if (outboxCount > 0) {
@@ -209,110 +164,38 @@ function SyncStatus() {
   return null;
 }
 
-type LeaseBootstrap = Awaited<ReturnType<typeof getOfflineBootstrap>>;
-type DeviceIdentity = NonNullable<
-  Awaited<ReturnType<typeof getDeviceIdentity>>
->;
-
-function LeaseStatus() {
-  const [identity, setIdentity] = useState<DeviceIdentity | null>(null);
-  const [bootstrap, setBootstrap] = useState<LeaseBootstrap | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
+function SavedSyncFailures() {
+  const [failures, setFailures] = useState<
+    Awaited<ReturnType<typeof listOfflineConflicts>>
+  >([]);
   useEffect(() => {
-    let disposed = false;
-    const load = async () => {
-      if (!isBrowserOnline()) return;
-      const nextIdentity = await getDeviceIdentity();
-      if (!nextIdentity || disposed) return;
-      try {
-        const nextBootstrap = unwrapServerResponse(
-          await getOfflineBootstrap({
-            data: {
-              deviceId: nextIdentity.id,
-              deviceName: nextIdentity.name,
-            },
-          }),
-        );
-        if (disposed) return;
-        setIdentity(nextIdentity);
-        setBootstrap(nextBootstrap);
-      } catch {
-        if (!disposed) setBootstrap(null);
-      }
+    const update = () => {
+      void listOfflineConflicts().then(setFailures);
     };
-    void load();
-    const unsubscribe = subscribeSync(() => {
-      if (!isSyncing()) void load();
-    });
-    window.addEventListener("online", load);
-    return () => {
-      unsubscribe();
-      disposed = true;
-      window.removeEventListener("online", load);
-    };
+    update();
+    return subscribeSync(update);
   }, []);
-
-  const activeSession = bootstrap?.dashboard.activeSession;
-  const lease = bootstrap?.lease;
-  if (!identity || !activeSession || !lease || lease.deviceId === identity.id)
-    return null;
-
-  const session = activeSession;
-  async function handoff(sourceDeviceId: string, targetDeviceId: string) {
-    if (busy || !targetDeviceId.trim()) return;
-    const pending = await getOutboxCount();
-    if (pending > 0) {
-      setError(`未同期${pending}件を同期してから引き継いでください。`);
-      return;
-    }
-    if (
-      !window.confirm(
-        `同期済みrevision ${session.revision}、この端末の未同期0件から引き継ぎます。旧端末に残る未同期記録は競合として保存されます。続けますか？`,
-      )
-    )
-      return;
-    setBusy(true);
-    setError("");
-    try {
-      unwrapServerResponse(
-        await transferSessionLease({
-          data: {
-            sessionId: session.id,
-            sourceDeviceId,
-            targetDeviceId: targetDeviceId.trim(),
-            targetDeviceName: "Setline端末",
-            expectedRevision: session.revision,
-          },
-        }),
-      );
-      window.location.reload();
-    } catch {
-      setError("編集権を引き継げませんでした。最新状態を確認してください。");
-    } finally {
-      setBusy(false);
-    }
-  }
-
+  if (!failures.length) return null;
   return (
-    <section
-      className="border-b border-[var(--border)] bg-[var(--surface-1)] px-4 py-2 text-xs md:px-8"
-      aria-live="polite"
-    >
-      <div className="flex flex-wrap items-center gap-3">
-        <span>別端末で編集中です。</span>
-        <button
-          className="min-h-9 rounded-md border border-[var(--border)] px-2"
-          type="button"
-          disabled={busy}
-          onClick={() => void handoff(lease.deviceId, identity.id)}
-        >
-          {busy ? "移行中…" : "この端末へ引き継ぐ"}
-        </button>
-      </div>
-      {error ? <p className="mt-1 text-[var(--danger)]">{error}</p> : null}
-    </section>
+    <details className="border-b border-[var(--danger)] px-4 py-2 text-xs text-[var(--danger)] md:px-8">
+      <summary>サーバーに保存できなかった記録（{failures.length}件）</summary>
+      <p className="mt-2">
+        入力内容はこの端末に残っています。自動再送されないため、内容を確認して記録を修正してください。
+      </p>
+      {failures.map((failure) => (
+        <section key={failure.id} className="mt-2">
+          <p>
+            {new Date(failure.createdAt).toLocaleString()}：{failure.message}
+          </p>
+          <details>
+            <summary>保存内容を確認</summary>
+            <pre className="overflow-auto whitespace-pre-wrap">
+              {JSON.stringify(failure.clientPayload, null, 2)}
+            </pre>
+          </details>
+        </section>
+      ))}
+    </details>
   );
 }
 
