@@ -47,7 +47,7 @@ test("skips a whole Day offline and proposes the next week after syncing", async
   await page.getByText("このDayをスキップ", { exact: true }).click();
   await page.getByRole("button", { name: "選択したDayをスキップする" }).click();
   await expect(
-    page.getByText("Week 2 / Day E2E / partially-completed", { exact: true }),
+    page.getByText("Week 2 / Day E2E / 部分完了", { exact: true }),
   ).toBeVisible();
   await expect(
     page.getByRole("heading", { name: "今から行う種目" }),
@@ -120,6 +120,10 @@ test("keeps the selected Day valid after skipping out of order", async ({
     exact: true,
   });
   await day.selectOption("e2e-day-other");
+  await page.getByRole("button", { name: "今日のメニューを取得" }).click();
+  await expect(
+    page.getByRole("listitem").getByText("E2Eプレス", { exact: true }),
+  ).toBeVisible();
   await page.getByText("このDayをスキップ", { exact: true }).click();
   await page.getByRole("button", { name: "選択したDayをスキップする" }).click();
   await expect(day).toHaveValue("e2e-day");
@@ -158,10 +162,17 @@ test("keeps workout controls keyboard reachable at 320px", async ({
 }, testInfo) => {
   test.skip(testInfo.project.name === "mobile", "SP flow has its own test");
   await useWorkoutFixture(context, testInfo);
-  await page.setViewportSize({ width: 320, height: 844 });
   await page.goto("/");
-
   await page.waitForLoadState("networkidle");
+  await page.setViewportSize({ width: 320, height: 844 });
+  const wheel = page.getByRole("listbox", { name: "体重" });
+  await expect
+    .poll(() => wheel.evaluate((node) => node.scrollTop))
+    .toBe(77 * 48);
+  await page.getByText("今日のメニュー", { exact: false }).first().click();
+  await expect(
+    page.getByRole("listitem").getByText("E2Eプレス", { exact: true }),
+  ).toBeVisible();
   const start = page.getByRole("button", { name: /START/ });
   await start.focus();
   await expect(start).toBeFocused();
@@ -252,7 +263,7 @@ test("runs online workout state transitions", async ({
   await expect(
     page.getByRole("complementary", { name: "休憩タイマー" }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Undo" }).click();
+  await page.getByRole("button", { name: "記録を戻す" }).click();
   await rpeButton.first().click();
   const warmupButtons = page
     .locator("fieldset")
@@ -755,9 +766,24 @@ test("runs the SP workout flow through completion", async ({
   ).toBeVisible();
   for (let index = 0; index < 10; index += 1) {
     await page.getByRole("button", { name: "この種目を始める" }).click();
+    const startSet = page.getByRole("button", { name: "START", exact: true });
+    await expect(startSet).toBeVisible();
+    expect(
+      await page.evaluate(() =>
+        Object.keys(sessionStorage).some((key) =>
+          key.startsWith("setline-set-start-"),
+        ),
+      ),
+    ).toBe(false);
+    await startSet.click();
     await expect(
       page.getByRole("button", { name: /セット経過/ }),
     ).toBeVisible();
+    if (index === 0) {
+      await expect(
+        page.getByRole("button", { name: /セット経過 00:0[1-9]/ }),
+      ).toBeVisible();
+    }
     const warmup = page.getByRole("button", {
       name: /タップしてウォームアップ完了/,
     });
@@ -776,7 +802,7 @@ test("runs the SP workout flow through completion", async ({
     }
   }
   await expect(
-    page.getByRole("button", { name: /タップしてREST/ }),
+    page.getByRole("button", { name: /タップして種目完了/ }),
   ).toBeVisible();
   await page.getByText("重量・REP・RPEを調整").click();
   const weightList = page.getByRole("listbox", { name: "重量" });
@@ -790,13 +816,25 @@ test("runs the SP workout flow through completion", async ({
   ).not.toHaveText(originalWeight ?? "");
   await selectNumber(page, "RPE", "8");
   await page
-    .getByRole("button", { name: /タップしてREST/ })
+    .getByRole("button", { name: /タップして種目完了/ })
     .dispatchEvent("click");
   await expect(
-    page.getByRole("heading", { name: "セット実績と次の種目" }),
+    page.getByRole("heading", { name: "すべてのセットが終了しました" }),
   ).toBeVisible();
   await selectNumber(page, "REP", "6");
-  await page.getByRole("button", { name: "結果を保存" }).click();
+  await expect(
+    page.getByRole("button", { name: "トレーニングを完了" }),
+  ).toBeDisabled();
+  await page.getByRole("button", { name: "変更を戻す" }).click();
+  await expect(
+    page.getByRole("button", { name: "トレーニングを完了" }),
+  ).toBeEnabled();
+  await selectNumber(page, "REP", "6");
+  await page.getByRole("button", { name: "結果を保存", exact: true }).click();
+  await page.getByText("レビューとメモ（任意）").click();
+  await page
+    .getByRole("textbox", { name: "クイックレビュー（任意）" })
+    .fill("余裕あり");
   await page.getByRole("button", { name: "トレーニングを完了" }).click();
   await expect(
     page.getByRole("heading", { name: "お疲れ様でした" }),
@@ -808,8 +846,20 @@ test("runs the SP workout flow through completion", async ({
   ).toBe(true);
   await page.locator("header summary").click();
   await page.getByRole("link", { name: "履歴" }).first().click();
-  await page.locator('a[href^="/history/"]:visible').click();
+  await page.locator(".filter-panel summary").click();
+  await page.getByLabel("種目").selectOption({ label: "E2Eプレス" });
+  await page.getByRole("button", { name: "絞り込む" }).click();
+  await expect(page).toHaveURL(/exerciseId=e2e-exercise/);
+  await expect(page.locator(".filter-panel summary")).toContainText(
+    "E2Eプレス",
+  );
+  const entry = page.locator('a[href^="/history/"]:visible');
+  await expect(entry).toHaveAttribute("href", /exerciseId=e2e-exercise/);
+  await entry.click();
   await expect(page.getByText("7.5h", { exact: true })).toBeVisible();
+  await expect(page.getByText("余裕あり", { exact: true })).toBeVisible();
+  await page.getByRole("link", { name: /履歴へ戻る/ }).click();
+  await expect(page).toHaveURL(/history\?[^#]*exerciseId=e2e-exercise/);
   await page.goto("/progress");
   await expect(
     page.getByRole("heading", { name: "種目別の進捗" }),
@@ -854,6 +904,15 @@ test("sets up a DAY menu on SP", async ({ context, page }, testInfo) => {
   await page.getByRole("button", { name: "閉じる", exact: true }).click();
   await page.getByRole("button", { name: "＋ 種目を追加" }).click();
   const addExercise = page.getByRole("dialog", { name: "種目を追加" });
+  await expect(
+    addExercise.getByRole("option", { name: "通常の重量" }),
+  ).toHaveCount(1);
+  await addExercise.getByRole("button", { name: /最小刻み:/ }).click();
+  await expect(
+    page.getByRole("dialog", { name: "最小刻みを選択" }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(addExercise).toBeVisible();
   await addExercise.getByRole("textbox", { name: "種目名" }).fill("新しい種目");
   await addExercise.getByRole("button", { name: "種目を追加" }).click();
   await expect(
@@ -1003,6 +1062,13 @@ test("starts with DAY defaults and edits DAY 2 on a blank account", async ({
     page.getByRole("heading", { name: "DAY 1 のメニュー" }),
   ).toBeVisible();
   await page.getByRole("button", { name: "腕立て伏せ", exact: true }).click();
+  const filter = page.getByRole("searchbox", { name: "種目を検索" });
+  await filter.fill("膝つき");
+  await expect(
+    page
+      .getByRole("dialog")
+      .getByRole("button", { name: "腕立て伏せ", exact: true }),
+  ).toHaveCount(0);
   await page
     .getByRole("dialog", { name: "種目を変更" })
     .getByRole("button", { name: "膝つき腕立て伏せ" })
@@ -1078,9 +1144,10 @@ test("removes and restores a DAY menu exercise on SP", async ({
   await page.getByRole("button", { name: "種目を削除", exact: true }).click();
   await page.getByRole("button", { name: "メニューを確定する" }).click();
   await page.getByRole("button", { name: /START/ }).click();
+  await expect(page.getByRole("heading", { name: "E2Eプレス" })).toBeVisible();
   await expect(
-    page.getByRole("listbox", { name: "今から行う種目" }).getByRole("option"),
-  ).toHaveCount(1);
+    page.getByRole("listbox", { name: "今から行う種目" }),
+  ).toHaveCount(0);
 });
 
 test("edits REP and RPE during SP rest", async ({
@@ -1114,6 +1181,10 @@ test("edits REP and RPE during SP rest", async ({
   await page.getByRole("button", { name: /START/ }).click();
   for (let index = 0; index < 10; index += 1) {
     await page.getByRole("button", { name: "この種目を始める" }).click();
+    await expect(page.getByRole("button", { name: /セット経過/ })).toHaveCount(
+      0,
+    );
+    await page.getByRole("button", { name: "START", exact: true }).click();
     await expect(
       page.getByRole("button", { name: /セット経過/ }),
     ).toBeVisible();
@@ -1129,6 +1200,24 @@ test("edits REP and RPE during SP rest", async ({
   await expect(
     page.getByRole("button", { name: /タップしてREST/ }),
   ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /タップしてREST/ }),
+  ).toContainText("目標 4〜11 REP / RPE 6");
+  await page.getByText("重量・REP・RPEを調整").click();
+  await expect(
+    page
+      .getByRole("listbox", { name: "RPE", exact: true })
+      .getByRole("option", { selected: true }),
+  ).toHaveText("6");
+  await selectNumber(page, "RPE", "8");
+  await page.getByText("重量・REP・RPEを調整").click();
+  await expect(
+    page.locator("fieldset summary").filter({ hasText: "記録予定" }),
+  ).toContainText("REP / RPE 8");
+  await page.screenshot({
+    path: testInfo.outputPath("set-targets.png"),
+    fullPage: true,
+  });
   await page
     .getByRole("button", { name: /タップしてREST/ })
     .dispatchEvent("click");
@@ -1138,9 +1227,29 @@ test("edits REP and RPE during SP rest", async ({
   await expect(
     page.getByRole("button", { name: /タップして次のセットへ/ }),
   ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /タップして次のセットへ/ }),
+  ).toContainText("目標 4〜11 REP / RPE 9〜10");
+  await page.screenshot({
+    path: testInfo.outputPath("rest-targets.png"),
+    fullPage: true,
+  });
+  await page.getByRole("button", { name: "消音" }).click();
+  await page.setViewportSize({ width: 1100, height: 850 });
+  await expect(page.getByRole("button", { name: "音を出す" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await page.setViewportSize({ width: 390, height: 844 });
   await selectNumber(page, "REP", "7");
   await selectNumber(page, "RPE", "7");
-  await page.getByRole("button", { name: "結果を保存" }).click();
+  await expect(
+    page.getByRole("button", { name: "結果を保存", exact: true }),
+  ).toBeInViewport();
+  await expect(
+    page.getByRole("button", { name: /結果を保存してください/ }),
+  ).toBeDisabled();
+  await page.getByRole("button", { name: "結果を保存", exact: true }).click();
   await expect(page.getByText("7 REP / RPE 7")).toBeVisible();
   await expect(
     page.getByRole("complementary", { name: "休憩タイマー" }),
@@ -1149,6 +1258,28 @@ test("edits REP and RPE during SP rest", async ({
     .getByRole("button", { name: /タップして次のセットへ/ })
     .dispatchEvent("click");
   await expect(
-    page.getByRole("button", { name: /タップしてREST/ }),
+    page.getByRole("button", { name: /タップして種目完了/ }),
   ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /タップして種目完了/ }),
+  ).toContainText("目標 4〜11 REP / RPE 9〜10");
+  await page.getByText("重量・REP・RPEを調整").click();
+  await expect(
+    page
+      .getByRole("listbox", { name: "RPE", exact: true })
+      .getByRole("option", { selected: true }),
+  ).toHaveText("9");
+  await expect(
+    page
+      .getByRole("listbox", { name: "REP", exact: true })
+      .getByRole("option", { selected: true }),
+  ).toHaveText("7");
+  await page
+    .getByRole("button", { name: /タップして種目完了/ })
+    .dispatchEvent("click");
+  await expect(
+    page
+      .getByRole("listbox", { name: "RPE", exact: true })
+      .getByRole("option", { selected: true }),
+  ).toHaveText("9");
 });

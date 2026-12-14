@@ -39,9 +39,9 @@ export function AppShell({ children }: { children: ReactNode }) {
   });
   return (
     <div className="min-h-dvh md:grid md:grid-cols-[15rem_1fr]">
-      <aside className="hidden border-r border-[var(--border)] bg-[var(--surface-1)] p-5 md:flex md:flex-col">
+      <aside className="hidden border-r border-[var(--border)] bg-[var(--surface-1)] p-5 md:sticky md:top-0 md:flex md:h-dvh md:flex-col md:overflow-auto">
         <Brand />
-        <Navigation className="mt-10 flex-col" />
+        <Navigation className="mt-10 flex flex-col" />
       </aside>
 
       <div className="min-w-0">
@@ -51,7 +51,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             className="absolute left-4 top-[calc(0.75rem+env(safe-area-inset-top))] z-20"
           >
             <summary
-              className="grid size-10 cursor-pointer list-none place-items-center"
+              className="grid size-11 cursor-pointer list-none place-items-center"
               aria-label="メニュー"
             >
               <IconMenu2 aria-hidden="true" size={24} stroke={1.75} />
@@ -62,7 +62,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </header>
         <SyncStatus />
         <SavedSyncFailures />
-        <main className="px-4 py-6 pb-28 has-[.sp-workout-screen]:pb-8 md:px-8 md:py-10">
+        <main className="px-4 pt-3 pb-28 has-[.sp-workout-screen]:pb-5 md:px-8 md:py-10">
           {children}
         </main>
       </div>
@@ -289,7 +289,7 @@ function Navigation({ className }: { className: string }) {
     select: (state) => state.location.pathname,
   });
   return (
-    <nav aria-label="メイン" className={`flex gap-2 ${className}`}>
+    <nav aria-label="メイン" className={`gap-2 ${className}`}>
       {navigation.map(({ label, icon: Icon, to }) => {
         const active = to
           ? to === "/history"

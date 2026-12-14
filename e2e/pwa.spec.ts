@@ -147,7 +147,7 @@ test("restores and synchronizes an active session while offline", async ({
       /オフライン・端末保存済み（未同期1件）|同期に失敗しました/,
     ),
   ).toBeVisible();
-  await expect(offlinePage.getByText("セット 1 / completed")).toBeVisible();
+  await expect(offlinePage.getByText("セット 1 / 完了")).toBeVisible();
 
   await context.setOffline(false);
   if (await offlinePage.getByRole("button", { name: "再試行" }).isVisible()) {
@@ -155,7 +155,7 @@ test("restores and synchronizes an active session while offline", async ({
   }
   await expectSynced(offlinePage);
   await offlinePage.reload({ waitUntil: "networkidle" });
-  await expect(offlinePage.getByText("セット 1 / completed")).toHaveCount(1);
+  await expect(offlinePage.getByText("セット 1 / 完了")).toHaveCount(1);
   await expectSynced(offlinePage);
 });
 
@@ -181,14 +181,14 @@ test("starts and finishes a workout offline before synchronizing", async ({
   ).toBeVisible();
   await page.getByRole("button", { name: "部分完了", exact: true }).click();
   await expect(
-    page.locator("p:visible").filter({ hasText: /partially-completed/ }),
+    page.locator("p:visible").filter({ hasText: /部分完了/ }),
   ).toBeVisible();
   await expect(page.getByText(/未同期2件/)).toBeVisible();
   await context.setOffline(false);
   await expectSynced(page);
   await page.reload();
   await expect(
-    page.locator("p:visible").filter({ hasText: /partially-completed/ }),
+    page.locator("p:visible").filter({ hasText: /部分完了/ }),
   ).toBeVisible();
 });
 
@@ -208,6 +208,7 @@ test("reopens a v1 database with a legacy outbox payload", async ({
     page.getByRole("heading", { name: "セッション", exact: true }),
   ).toBeVisible();
 
+  await expect(page.getByText(/同期中…|未同期\d+件/)).toHaveCount(0);
   await page.evaluate(() => navigator.serviceWorker.ready);
   await context.setOffline(true);
   await page.evaluate(
@@ -301,6 +302,7 @@ test("restores and completes the SP workout offline", async ({
   ).toBeVisible();
   for (let index = 0; index < 3; index += 1) {
     await page.getByRole("button", { name: "この種目を始める" }).click();
+    await page.getByRole("button", { name: "START", exact: true }).click();
     await page
       .getByRole("button", { name: /タップしてウォームアップ完了/ })
       .dispatchEvent("click");
@@ -313,8 +315,9 @@ test("restores and completes the SP workout offline", async ({
     page.getByRole("heading", { name: "今から行う種目" }),
   ).toBeVisible();
   await page.getByRole("button", { name: "この種目を始める" }).click();
+  await page.getByRole("button", { name: "START", exact: true }).click();
   await page
-    .getByRole("button", { name: /タップしてREST/ })
+    .getByRole("button", { name: /タップして種目完了/ })
     .dispatchEvent("click");
   await page.getByRole("button", { name: "トレーニングを完了" }).click();
   await expect(

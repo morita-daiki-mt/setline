@@ -99,6 +99,14 @@ type Draft = Awaited<ReturnType<typeof createCycleDraft>>;
 type WeekOneMenu = NonNullable<Awaited<ReturnType<typeof getWeekOneMenu>>>;
 type Exercise = Draft["exercises"][number];
 type Program = NonNullable<Draft["program"]>;
+const weightModeLabels = {
+  external: "通常の重量",
+  "barbell-total": "バーベル（バーを含む総重量）",
+  unilateral: "左右別に回数を記録",
+  bodyweight: "自重",
+  "bodyweight-added": "自重＋追加重量",
+  assistance: "補助重量",
+};
 const setCountValues = numberValues(1, 50, 1);
 const repRangeValues = numberValues(1, 100, 1);
 const incrementValues = [
@@ -208,7 +216,7 @@ function Today() {
     <WorkoutToday
       dashboard={dashboard}
       ownerId={user.id}
-      onChanged={() => void router.invalidate()}
+      onChanged={() => router.invalidate()}
     />
   );
 
@@ -243,8 +251,9 @@ function Today() {
     }
     return (
       <>
+        {workout}
         {dashboard.cycle?.currentWeek === 1 && !dashboard.activeSession ? (
-          <div className="mx-auto mb-4 w-full max-w-3xl">
+          <div className="mx-auto mt-3 w-full max-w-3xl">
             <button
               className="min-h-11 text-sm text-[#78e8fa] disabled:opacity-50"
               type="button"
@@ -266,7 +275,6 @@ function Today() {
             {editError ? <p role="alert">{editError}</p> : null}
           </div>
         ) : null}
-        {workout}
       </>
     );
   }
@@ -377,8 +385,14 @@ function ExerciseForm({
   }
 
   return (
-    <fieldset className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5">
-      <legend className="px-1 text-lg font-medium">
+    <fieldset
+      className={
+        dayId
+          ? "min-w-0"
+          : "rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5"
+      }
+    >
+      <legend className={dayId ? "sr-only" : "px-1 text-lg font-medium"}>
         {exercise ? "種目設定を編集" : "種目を追加"}
       </legend>
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
@@ -401,7 +415,7 @@ function ExerciseForm({
           >
             {weightModes.map((mode) => (
               <option key={mode} value={mode}>
-                {mode}
+                {weightModeLabels[mode]}
               </option>
             ))}
           </select>
@@ -449,7 +463,11 @@ function ExerciseForm({
           保存しました。
         </output>
       ) : null}
-      <Button className="mt-4 min-h-11" isDisabled={saving} onPress={save}>
+      <Button
+        className="mt-4 min-h-11 w-full"
+        isDisabled={saving || !name.trim()}
+        onPress={save}
+      >
         {saving ? "保存中…" : exercise ? "設定を保存" : "種目を追加"}
       </Button>
     </fieldset>
@@ -613,7 +631,11 @@ function ProgramForm({
           {error}
         </p>
       ) : null}
-      <Button className="mt-4 min-h-11" isDisabled={saving} onPress={save}>
+      <Button
+        className="mt-4 min-h-11 w-full"
+        isDisabled={saving || !name.trim()}
+        onPress={save}
+      >
         {saving ? "保存中…" : "プログラムを保存"}
       </Button>
     </fieldset>
@@ -671,6 +693,7 @@ function CycleSetup({
   const [submitting, setSubmitting] = useState(false);
   const [showExerciseForm, setShowExerciseForm] = useState(false);
   const [mobileDayId, setMobileDayId] = useState(program.days[0]?.id ?? "");
+  const [exerciseQuery, setExerciseQuery] = useState("");
   const [mobileSlotId, setMobileSlotId] = useState<string | null>(null);
   const [removedSlotIds, setRemovedSlotIds] = useState<string[]>(
     () => initialRemovedSlotIds,
@@ -699,6 +722,19 @@ function CycleSetup({
   const mobileExercise = mobileSlot?.options.find(
     (exercise) => exercise.id === selectionsBySlot[mobileSlot.id],
   );
+
+  const visibleSlots =
+    mobileDay?.slots.filter((slot) => !removedSlotIds.includes(slot.id)) ?? [];
+  const query = exerciseQuery.trim().normalize("NFKC").toLowerCase();
+  const choices =
+    mobileSlot?.options.filter((exercise) =>
+      exercise.name.normalize("NFKC").toLowerCase().includes(query),
+    ) ?? [];
+  function closeSheet() {
+    setMobileSlotId(null);
+    setShowExerciseForm(false);
+    setExerciseQuery("");
+  }
 
   async function submit() {
     if (submitting) return;
@@ -845,46 +881,55 @@ function CycleSetup({
             ))}
           </select>
         </label>
-        <div className="mt-5 grid gap-3">
-          {mobileDay?.slots
-            .filter((slot) => !removedSlotIds.includes(slot.id))
-            .map((slot) => {
-              const exercise = slot.options.find(
-                (item) => item.id === selectionsBySlot[slot.id],
-              );
-              return (
-                <div
-                  key={slot.id}
-                  className="flex min-h-16 items-center rounded-xl border border-[var(--border)] bg-[var(--surface-1)]"
+        <p className="mt-5 text-sm text-[var(--muted)]">
+          {visibleSlots.length}種目 /{" "}
+          {visibleSlots.reduce((sum, slot) => sum + slot.setCount, 0)}セット
+        </p>
+        <div className="mt-2 grid gap-3">
+          {visibleSlots.map((slot) => {
+            const exercise = slot.options.find(
+              (item) => item.id === selectionsBySlot[slot.id],
+            );
+            return (
+              <div
+                key={slot.id}
+                className="flex min-h-16 items-center rounded-xl border border-[var(--border)] bg-[var(--surface-1)]"
+              >
+                <button
+                  className="flex min-h-16 min-w-0 flex-1 items-center justify-between gap-2 px-3 py-2 text-left"
+                  type="button"
+                  onClick={() => setMobileSlotId(slot.id)}
                 >
-                  <button
-                    className="flex min-h-16 flex-1 items-center justify-between px-4 text-left"
-                    type="button"
-                    onClick={() => setMobileSlotId(slot.id)}
-                  >
-                    <span>{exercise?.name ?? slot.name}</span>
-                    <span aria-hidden="true" className="text-[#78e8fa]">
-                      変更 ›
+                  <span className="min-w-0 break-words">
+                    {exercise?.name ?? slot.name}
+                    <span
+                      aria-hidden="true"
+                      className="mt-1 block text-xs text-[var(--muted)]"
+                    >
+                      {slot.setCount}セット × {slot.repMin}〜{slot.repMax} REP
                     </span>
-                  </button>
-                  <button
-                    className="min-h-11 shrink-0 px-3 text-sm text-[var(--danger)] disabled:opacity-40"
-                    type="button"
-                    aria-label={`${exercise?.name ?? slot.name}を削除`}
-                    disabled={
-                      (mobileDay?.slots.filter(
-                        (item) => !removedSlotIds.includes(item.id),
-                      ).length ?? 0) <= 1
-                    }
-                    onClick={() =>
-                      setRemovedSlotIds((current) => [...current, slot.id])
-                    }
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className="shrink-0 text-sm text-[var(--accent)]"
                   >
-                    削除
-                  </button>
-                </div>
-              );
-            })}
+                    変更 ›
+                  </span>
+                </button>
+                <button
+                  className="min-h-11 shrink-0 px-3 text-sm text-[var(--danger)] disabled:opacity-40"
+                  type="button"
+                  aria-label={`${exercise?.name ?? slot.name}を削除`}
+                  disabled={visibleSlots.length <= 1}
+                  onClick={() =>
+                    setRemovedSlotIds((current) => [...current, slot.id])
+                  }
+                >
+                  削除
+                </button>
+              </div>
+            );
+          })}
         </div>
         {mobileDay?.slots
           .filter((slot) => removedSlotIds.includes(slot.id))
@@ -951,32 +996,34 @@ function CycleSetup({
           </details>
         ) : null}
         {mobileSlot || showExerciseForm ? (
-          <div className="fixed inset-0 z-30 flex items-end bg-black/70">
+          <dialog
+            className="fixed inset-0 m-0 h-dvh max-h-none w-full max-w-none bg-transparent text-[var(--foreground)] backdrop:bg-black/70 open:flex open:items-end sm:open:items-center sm:open:justify-center"
+            ref={(node) => {
+              if (node && !node.open) node.showModal();
+            }}
+            onCancel={closeSheet}
+            aria-label={showExerciseForm ? "種目を追加" : "種目を変更"}
+          >
             <button
               className="absolute inset-0"
               type="button"
+              tabIndex={-1}
               aria-label="シートを閉じる"
-              onClick={() => {
-                setMobileSlotId(null);
-                setShowExerciseForm(false);
-              }}
+              onClick={closeSheet}
             />
-            <section
-              className="relative max-h-[80dvh] w-full overflow-y-auto rounded-t-3xl border border-[var(--border)] bg-[var(--surface-2)] p-5 pb-[max(1rem,env(safe-area-inset-bottom))]"
-              role="dialog"
-              aria-modal="true"
-              aria-label={showExerciseForm ? "種目を追加" : "種目を変更"}
-            >
-              <button
-                className="mb-4 text-sm text-[var(--muted)]"
-                type="button"
-                onClick={() => {
-                  setMobileSlotId(null);
-                  setShowExerciseForm(false);
-                }}
-              >
-                閉じる
-              </button>
+            <section className="relative max-h-[85dvh] w-full max-w-xl overflow-y-auto overscroll-contain rounded-t-2xl border border-[var(--border)] bg-[var(--surface-2)] px-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:rounded-2xl">
+              <div className="sticky top-0 z-10 mb-3 flex items-center justify-between border-b border-[var(--border)] bg-[var(--surface-2)] py-2">
+                <h2 className="text-lg font-semibold">
+                  {showExerciseForm ? "種目を追加" : "種目を変更"}
+                </h2>
+                <button
+                  className="min-h-11 px-2 text-sm text-[var(--accent)]"
+                  type="button"
+                  onClick={closeSheet}
+                >
+                  閉じる
+                </button>
+              </div>
               {showExerciseForm ? (
                 <ExerciseForm
                   dayId={mobileDayId}
@@ -987,12 +1034,27 @@ function CycleSetup({
                 />
               ) : mobileSlot ? (
                 <>
-                  <h2 className="mb-4 text-xl font-semibold">種目を変更</h2>
+                  {mobileSlot.options.length > 1 && (
+                    <input
+                      aria-label="種目を検索"
+                      placeholder="種目名で検索"
+                      className={`${inputClass} mb-3`}
+                      type="search"
+                      value={exerciseQuery}
+                      onChange={(event) => setExerciseQuery(event.target.value)}
+                    />
+                  )}
+                  {!choices.length && (
+                    <p className="py-4 text-sm text-[var(--muted)]">
+                      一致する種目がありません。
+                    </p>
+                  )}
                   <div className="grid gap-2">
-                    {mobileSlot.options.map((exercise) => (
+                    {choices.map((exercise) => (
                       <button
                         key={exercise.id}
-                        className="min-h-14 rounded-xl border border-[var(--border)] px-4 text-left"
+                        aria-pressed={exercise.id === mobileExercise?.id}
+                        className="min-h-14 rounded-xl border border-[var(--border)] px-4 text-left aria-pressed:border-[var(--accent)] aria-pressed:bg-[var(--surface-1)]"
                         type="button"
                         onClick={() => {
                           setSelections((current) => ({
@@ -1024,10 +1086,18 @@ function CycleSetup({
                                   : "",
                               },
                             }));
-                          setMobileSlotId(null);
+                          closeSheet();
                         }}
                       >
                         {exercise.name}
+                        {exercise.id === mobileExercise?.id && (
+                          <span
+                            className="float-right text-sm text-[var(--accent)]"
+                            aria-hidden="true"
+                          >
+                            選択中
+                          </span>
+                        )}
                       </button>
                     ))}
                   </div>
@@ -1040,17 +1110,13 @@ function CycleSetup({
                   <button
                     className="mt-5 min-h-11 text-[var(--danger)]"
                     type="button"
-                    disabled={
-                      (mobileDay?.slots.filter(
-                        (slot) => !removedSlotIds.includes(slot.id),
-                      ).length ?? 0) <= 1
-                    }
+                    disabled={visibleSlots.length <= 1}
                     onClick={() => {
                       setRemovedSlotIds((current) => [
                         ...current,
                         mobileSlot.id,
                       ]);
-                      setMobileSlotId(null);
+                      closeSheet();
                     }}
                   >
                     種目を削除
@@ -1058,7 +1124,7 @@ function CycleSetup({
                 </>
               ) : null}
             </section>
-          </div>
+          </dialog>
         ) : null}
       </div>
     </section>
