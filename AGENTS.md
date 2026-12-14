@@ -9,6 +9,7 @@ Setline is an offline-capable React/TypeScript workout app using TanStack Start 
 - `src/server/`: server functions, authentication, authorization, and input validation.
 - `src/offline/`: IndexedDB storage and synchronization; `src/import/`: spreadsheet imports.
 - `src/db/schema.ts` and `drizzle/`: database schema and migrations.
+- `cloudflare.config.ts`: Worker and binding configuration; use the `cf` CLI.
 - `public/`: static assets; `scripts/`: import and service-worker tooling.
 - `docs/`: specifications and `TODO/` / `GUIDES/` implementation records.
 

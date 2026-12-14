@@ -52,7 +52,7 @@ jobs:
 
       - name: Set up browser test database
         run: |
-          pnpm exec wrangler d1 migrations apply setline --local --persist-to /tmp/setline-e2e
+          pnpm db:migrate:local --persist-to /tmp/setline-e2e
 
       - name: Run browser tests
         run: PLAYWRIGHT_USE_PREVIEW=1 pnpm test:e2e

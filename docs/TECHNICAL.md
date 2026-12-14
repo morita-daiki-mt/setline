@@ -37,25 +37,51 @@ TanStack StartはRC段階のため、lockfileでバージョンを固定する�
 
 ## 3. 構成
 
-```text
-iPhone / PC browser
-├─ React + HeroUI
-├─ TanStack Router
-├─ Dexie / IndexedDB
-├─ Outbox
-└─ Service Worker
-        │ Server Functions / sync batch
-        ▼
-Cloudflare Worker
-├─ TanStack Start server
-├─ Better Auth middleware
-├─ Authorization policy
-├─ Recommendation engine
-└─ Drizzle ORM
-        │
-        ▼
-Cloudflare D1
+### インフラ構成
+
+```mermaid
+flowchart LR
+    User([利用者]) --> Browser["ブラウザ / PWA"]
+    subgraph CF["Cloudflare"]
+        Worker["Cloudflare Worker<br/>setline"]
+        Assets["Static Assets<br/>JS / CSS / オフライン画面"]
+        DB[("D1<br/>setline")]
+        Worker -->|ASSETS| Assets
+        Worker -->|DB| DB
+    end
+    Browser -->|HTTPS| Worker
+    Browser -->|ログイン| GitHub["GitHub OAuth"]
+    Worker <-->|Better Auth| GitHub
+    Worker -.->|DSN 設定時のみ| Sentry["Sentry"]
 ```
+
+[Worker](../src/server.ts) は GET と HEAD で静的資産を先に検索し、見つからなければ TanStack Start に処理を渡す。
+[GitHub Actions](../.github/workflows/ci.yml) は検証までを実行し、Worker の配備と D1 の更新は[別のコマンド](../package.json)で行う。
+
+### システム構成
+
+```mermaid
+flowchart TB
+    subgraph Client["ブラウザ / PWA"]
+        SW["Service Worker"] -->|起動用ファイル| Cache[("Cache Storage")]
+        SW -->|通信失敗時の画面| UI["React / TanStack Router"]
+        UI -->|セット記録| Sync["端末の同期処理"]
+        Sync <-->|Dexie| Local[("IndexedDB<br/>進行状態 / 送信待ち / 競合")]
+    end
+    subgraph Server["Cloudflare Worker"]
+        Start["TanStack Start"] --> Auth["Better Auth"]
+        Start --> Fn["Server Functions<br/>認可 / 入力検証"]
+        Fn --> Domain["ドメインロジック<br/>推薦 / 進行判定 / 集計"]
+    end
+    UI -->|履歴編集 / 進捗取得| Start
+    Sync -->|未送信操作を順次送信| Start
+    Auth -->|セッション| DB[("Cloudflare D1")]
+    Fn -->|ワークアウト / 同期結果| DB
+```
+
+[同期処理](../src/offline/sync.ts)は、オンライン時もセット記録を先に端末へ保存する。
+通信に失敗すると操作を送信待ちに残し、通信復帰時や画面の再表示時に再試行する。
+[サーバー](../src/server/offline-functions.ts)が競合を返した場合は、操作を端末の競合一覧に移してその回の送信を止める。
 
 Hono、oRPC、別APIサーバー、TurborepoはMVPでは採用しない。公開APIや別クライアントが必要になった時点で再評価する。
 

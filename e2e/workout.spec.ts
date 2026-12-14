@@ -25,14 +25,14 @@ test("skips a whole Day offline and proposes the next week after syncing", async
     "pnpm",
     [
       "exec",
-      "wrangler",
+      "cf",
       "d1",
-      "execute",
-      "setline",
+      "raw",
+      "00000000-0000-4000-8000-000000000001",
       "--local",
       "--persist-to",
       "/tmp/setline-e2e",
-      "--command",
+      "--sql",
       `UPDATE program SET weeks = 3 WHERE id = 'e2e-program';
        UPDATE cycle SET currentWeek = 2 WHERE id = 'e2e-cycle';
        INSERT INTO workout_session
@@ -87,14 +87,14 @@ test("keeps the selected Day valid after skipping out of order", async ({
     "pnpm",
     [
       "exec",
-      "wrangler",
+      "cf",
       "d1",
-      "execute",
-      "setline",
+      "raw",
+      "00000000-0000-4000-8000-000000000001",
       "--local",
       "--persist-to",
       "/tmp/setline-e2e",
-      "--command",
+      "--sql",
       `
     UPDATE program SET dayCount = 2 WHERE id = 'e2e-program';
     INSERT INTO program_day (id, programId, orderIndex, name)
@@ -223,14 +223,14 @@ test("runs online workout state transitions", async ({
     "pnpm",
     [
       "exec",
-      "wrangler",
+      "cf",
       "d1",
-      "execute",
-      "setline",
+      "raw",
+      "00000000-0000-4000-8000-000000000001",
       "--local",
       "--persist-to",
       "/tmp/setline-e2e",
-      "--command",
+      "--sql",
       "UPDATE exercise_slot SET setCount = 2 WHERE id = 'e2e-slot'; UPDATE cycle_slot_selection SET snapshot = json_set(snapshot, '$.slot.setCount', 2) WHERE id = 'e2e-selection'",
     ],
     { stdio: "ignore" },
@@ -424,14 +424,14 @@ test("shows recorded exercises and multiple body-part lines", async ({
     "pnpm",
     [
       "exec",
-      "wrangler",
+      "cf",
       "d1",
-      "execute",
-      "setline",
+      "raw",
+      "00000000-0000-4000-8000-000000000001",
       "--local",
       "--persist-to",
       "/tmp/setline-e2e",
-      "--command",
+      "--sql",
       `INSERT INTO exercise (id, ownerId, name, weightMode, unit, minIncrementGrams, createdAt, updatedAt)
        VALUES ('progress-bench', 'e2e-owner', 'ベンチプレス', 'external', 'kg', 1000, 0, 0),
               ('progress-row', 'e2e-owner', 'シーテッドロウ', 'external', 'kg', 1000, 0, 0),
@@ -496,14 +496,14 @@ test("keeps delayed history pages out of a new filter and renders missing readin
     "pnpm",
     [
       "exec",
-      "wrangler",
+      "cf",
       "d1",
-      "execute",
-      "setline",
+      "raw",
+      "00000000-0000-4000-8000-000000000001",
       "--local",
       "--persist-to",
       "/tmp/setline-e2e",
-      "--command",
+      "--sql",
       `WITH RECURSIVE numbers(n) AS (
        VALUES(1) UNION ALL SELECT n + 1 FROM numbers WHERE n < 23
      ) INSERT INTO workout_session
@@ -683,14 +683,14 @@ test("sets up a DAY menu on SP", async ({ context, page }, testInfo) => {
     "pnpm",
     [
       "exec",
-      "wrangler",
+      "cf",
       "d1",
-      "execute",
-      "setline",
+      "raw",
+      "00000000-0000-4000-8000-000000000001",
       "--local",
       "--persist-to",
       "/tmp/setline-e2e",
-      "--command",
+      "--sql",
       "DELETE FROM cycle_target WHERE cycleId = 'e2e-cycle'; DELETE FROM cycle_slot_selection WHERE cycleId = 'e2e-cycle'; DELETE FROM cycle WHERE id = 'e2e-cycle'",
     ],
     { stdio: "ignore" },
@@ -731,14 +731,14 @@ test("shows the DAY menu after a completed cycle", async ({
     "pnpm",
     [
       "exec",
-      "wrangler",
+      "cf",
       "d1",
-      "execute",
-      "setline",
+      "raw",
+      "00000000-0000-4000-8000-000000000001",
       "--local",
       "--persist-to",
       "/tmp/setline-e2e",
-      "--command",
+      "--sql",
       `UPDATE program_day SET name = 'UPPER A' WHERE id = 'e2e-day';
        INSERT INTO program_day (id, programId, orderIndex, name)
        VALUES ('e2e-day-2', 'e2e-program', 1, 'LOWER A');
@@ -802,14 +802,14 @@ test("starts with DAY defaults and edits DAY 2 on a blank account", async ({
     "pnpm",
     [
       "exec",
-      "wrangler",
+      "cf",
       "d1",
-      "execute",
-      "setline",
+      "raw",
+      "00000000-0000-4000-8000-000000000001",
       "--local",
       "--persist-to",
       "/tmp/setline-e2e",
-      "--command",
+      "--sql",
       `DELETE FROM cycle_target WHERE cycleId = 'e2e-cycle';
        DELETE FROM cycle_slot_selection WHERE cycleId = 'e2e-cycle';
        DELETE FROM cycle WHERE id = 'e2e-cycle';
@@ -878,14 +878,14 @@ test("removes and restores a DAY menu exercise on SP", async ({
     "pnpm",
     [
       "exec",
-      "wrangler",
+      "cf",
       "d1",
-      "execute",
-      "setline",
+      "raw",
+      "00000000-0000-4000-8000-000000000001",
       "--local",
       "--persist-to",
       "/tmp/setline-e2e",
-      "--command",
+      "--sql",
       `DELETE FROM cycle_target WHERE cycleId = 'e2e-cycle';
       DELETE FROM cycle_slot_selection WHERE cycleId = 'e2e-cycle';
       DELETE FROM cycle WHERE id = 'e2e-cycle';
@@ -945,15 +945,18 @@ test("edits REP and RPE during SP rest", async ({
     "pnpm",
     [
       "exec",
-      "wrangler",
+      "cf",
       "d1",
-      "execute",
-      "setline",
+      "raw",
+      "00000000-0000-4000-8000-000000000001",
       "--local",
       "--persist-to",
       "/tmp/setline-e2e",
-      "--command",
-      "UPDATE exercise_slot SET setCount = 2 WHERE id = 'e2e-slot'; UPDATE cycle_slot_selection SET snapshot = json_set(snapshot, '$.slot.setCount', 2) WHERE id = 'e2e-selection'",
+      "--sql",
+      `UPDATE exercise_slot SET setCount = 2 WHERE id = 'e2e-slot';
+       UPDATE cycle_slot_selection SET snapshot = json_set(snapshot, '$.slot.setCount', 2,
+         '$.slot.targetsByWeek', json('[{"repMin":4,"repMax":11,"rpes":[6,{"min":9,"max":10}]}]'))
+       WHERE id = 'e2e-selection'`,
     ],
     { stdio: "ignore" },
   );

@@ -29,6 +29,7 @@ test-results/
 
 # Cloudflare, D1, and local state
 .wrangler/
+.cloudflare/
 .dev.vars
 .dev.vars.*
 !.dev.vars.example

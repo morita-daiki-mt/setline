@@ -2,7 +2,10 @@ import { createHash } from "node:crypto";
 import { readdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-const clientDir = resolve(process.cwd(), "dist/client");
+const clientDir = resolve(
+  process.cwd(),
+  ".cloudflare/output/v0/workers/default/assets",
+);
 const assetsDir = resolve(clientDir, "assets");
 const assets = readdirSync(assetsDir).filter((file) =>
   /\.(?:js|css|svg|ico|png|webp|woff2)$/.test(file),

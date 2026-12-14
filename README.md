@@ -48,7 +48,7 @@ TanStack StartのServer Functionsをアプリケーション境界として利�
 - 環境はローカルと本番の2つだけにする
 - `main`へのpush後、CIを通過した場合のみCloudflare Workersへデプロイする
 - WorkersとD1はFreeプランから開始する
-- Worker設定は`wrangler.jsonc`、DBスキーマはDrizzle migrationを正本とする
+- Worker設定は`cloudflare.config.ts`、DBスキーマはDrizzle migrationを正本とする
 - Terraformは複数環境、独自DNS、R2、Queuesなどが必要になった時点で導入を再検討する
 - Dockerは任意の開発環境として扱い、本番ランタイムには使用しない
 

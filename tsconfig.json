@@ -4,7 +4,8 @@
     "src/**/*.tsx",
     "scripts/**/*.ts",
     "e2e/**/*.ts",
-    "*.ts"
+    "*.ts",
+    ".cloudflare/types/**/*.d.ts"
   ],
   "compilerOptions": {
     "target": "ES2022",
