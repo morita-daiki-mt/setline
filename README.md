@@ -37,7 +37,7 @@ M2のD1と認証はlocal実装、remote migration、Cloudflare deploy、GitHub O
 - Dexie / IndexedDB / Service Worker
 - Recharts
 - pnpm / Biome / Vitest / Playwright
-- GitHub Actions / Wrangler
+- GitHub Actions / Cloudflare CLI (`cf`)
 - Sentry
 
 TanStack StartのServer Functionsをアプリケーション境界として利用します。MVPではHono、oRPC、モノレポ、専用APIサーバーを追加しません。
@@ -46,9 +46,9 @@ TanStack StartのServer Functionsをアプリケーション境界として利�
 
 ## Deployment policy
 
-- GitHubリポジトリはPrivateで運用する
+- 公開リポジトリで開発し、個人用の資料や環境固有の設定は Git の管理対象から外す
 - 環境はローカルと本番の2つだけにする
-- `main`へのpush後、CIを通過した場合のみCloudflare Workersへデプロイする
+- `main` への push 後に GitHub Actions で CI を実行し、通過後に手動で Cloudflare Workers へデプロイする
 - WorkersとD1はFreeプランから開始する
 - Worker設定は`cloudflare.config.ts`、DBスキーマはDrizzle migrationを正本とする
 - Terraformは複数環境、独自DNS、R2、Queuesなどが必要になった時点で導入を再検討する
@@ -65,7 +65,7 @@ TanStack StartのServer Functionsをアプリケーション境界として利�
 MVPの月額運用費は0円を目標とします。
 
 - Cloudflare Workers/D1: Freeプラン
-- GitHub Actions: GitHub FreeのPrivateリポジトリ枠内
+- GitHub Actions: 標準の Linux ランナー
 - Sentry: Developerプラン
 - Better Auth: セルフホスト
 - `workers.dev`: 無料URL
