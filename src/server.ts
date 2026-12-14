@@ -18,6 +18,12 @@ export default withSentry<AppEnv & { ASSETS: Fetcher }>(sentryOptions, {
       const asset = await env.ASSETS.fetch(request);
       if (asset.status !== 404) return withSecurityHeaders(asset);
     }
-    return withSecurityHeaders(await handler.fetch(request));
+    const nonce = btoa(
+      String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))),
+    );
+    return withSecurityHeaders(
+      await handler.fetch(request, { context: { nonce } }),
+      nonce,
+    );
   },
 });

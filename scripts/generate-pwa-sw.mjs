@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readdirSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 const clientDir = resolve(
@@ -12,7 +12,16 @@ const assets = readdirSync(assetsDir).filter((file) =>
 );
 const assetPaths = assets.map((file) => `/assets/${file}`);
 const entry = assets.find((file) => /^index-[^/]+\.js$/.test(file));
-const stylesheet = assets.find((file) => /^styles-[^/]+\.css$/.test(file));
+if (!entry) throw new Error("Missing client entry for the offline shell");
+// Cloudflare can emit separate client and SSR stylesheets.
+const clientScript = readFileSync(resolve(assetsDir, entry), "utf8");
+const stylesheet = assets.find(
+  (file) =>
+    /^styles-[^/]+\.css$/.test(file) &&
+    clientScript.includes(`/assets/${file}`),
+);
+if (!stylesheet)
+  throw new Error("Missing client stylesheet for the offline shell");
 const shell = [
   "/manifest.webmanifest",
   "/icon.svg",
@@ -21,28 +30,26 @@ const shell = [
   ...assetPaths,
 ];
 
-if (entry && stylesheet) {
-  const offlineHtml = [
-    "<!doctype html>",
-    '<html lang="ja" data-offline-shell>',
-    "  <head>",
-    '    <meta charset="utf-8" />',
-    '    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />',
-    '    <meta name="theme-color" content="#090a0b" />',
-    '    <meta name="mobile-web-app-capable" content="yes" />',
-    "    <title>Setline</title>",
-    '    <link rel="manifest" href="/manifest.webmanifest" />',
-    '    <link rel="apple-touch-icon" href="/icon-180.png" />',
-    `    <link rel="stylesheet" href="/assets/${stylesheet}" />`,
-    "  </head>",
-    "  <body>",
-    "    <div>オフラインのセッションを復元しています…</div>",
-    `    <script type="module" src="/assets/${entry}"></script>`,
-    "  </body>",
-    "</html>",
-  ].join("\n");
-  writeFileSync(resolve(clientDir, "offline.html"), offlineHtml);
-}
+const offlineHtml = [
+  "<!doctype html>",
+  '<html lang="ja" class="dark" data-offline-shell>',
+  "  <head>",
+  '    <meta charset="utf-8" />',
+  '    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />',
+  '    <meta name="theme-color" content="#090a0b" />',
+  '    <meta name="mobile-web-app-capable" content="yes" />',
+  "    <title>Setline</title>",
+  '    <link rel="manifest" href="/manifest.webmanifest" />',
+  '    <link rel="apple-touch-icon" href="/icon-180.png" />',
+  `    <link rel="stylesheet" href="/assets/${stylesheet}" />`,
+  "  </head>",
+  "  <body>",
+  "    <div>オフラインのセッションを復元しています…</div>",
+  `    <script type="module" src="/assets/${entry}"></script>`,
+  "  </body>",
+  "</html>",
+].join("\n");
+writeFileSync(resolve(clientDir, "offline.html"), offlineHtml);
 
 writeFileSync(
   resolve(clientDir, "sw.js"),

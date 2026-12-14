@@ -8,7 +8,7 @@ export const securityHeaders = {
     "frame-ancestors 'none'",
     "img-src 'self' data: https://avatars.githubusercontent.com",
     "object-src 'none'",
-    "script-src 'self' 'unsafe-inline'",
+    "script-src 'self'",
     "style-src 'self' 'unsafe-inline'",
   ].join("; "),
   "Cross-Origin-Opener-Policy": "same-origin-allow-popups",
@@ -18,10 +18,20 @@ export const securityHeaders = {
   "X-Frame-Options": "DENY",
 } as const;
 
-export function withSecurityHeaders(response: Response) {
+export function withSecurityHeaders(response: Response, nonce?: string) {
   const secured = new Response(response.body, response);
   for (const [name, value] of Object.entries(securityHeaders)) {
     secured.headers.set(name, value);
+  }
+  if (nonce) {
+    secured.headers.set(
+      "Content-Security-Policy",
+      securityHeaders["Content-Security-Policy"].replace(
+        "script-src 'self'",
+        `script-src 'self' 'nonce-${nonce}'`,
+      ),
+    );
+    secured.headers.set("Cache-Control", "no-store");
   }
   return secured;
 }
