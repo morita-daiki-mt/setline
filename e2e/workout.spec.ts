@@ -528,6 +528,7 @@ test("edits a history record and opens progress", async ({
   await expect(progressCard).toContainText("初回");
   await expect(progressCard).toContainText("直近");
   await expect(progressCard).toContainText("20kg × 8REP");
+  await expect(progressCard.locator("p")).toHaveCount(1);
   await progressCard.click();
   await expect(
     page.getByRole("heading", { name: "E2Eプレスの推移" }),
@@ -575,10 +576,22 @@ test("shows recorded exercises and multiple body-part lines", async ({
     ],
     { stdio: "ignore" },
   );
+  await page.goto("/progress?from=2026-09-20&to=2026-09-20");
+  const growth = page
+    .getByRole("heading", { name: "部位別の成長" })
+    .locator("..");
+  await expect(growth.getByRole("term")).toHaveText(["胸", "背中"]);
+  await expect(growth.getByRole("definition")).toHaveText(["100.0", "100.0"]);
+  await expect(growth.getByRole("img")).toHaveCount(0);
   await page.goto("/progress?from=2026-09-20&to=2026-09-21");
   const chart = page.getByRole("img", { name: /部位別の成長。.*2本の線/ });
   await expect(chart).toBeVisible();
   await expect(chart.locator("polyline")).toHaveCount(2);
+  const chest = page.getByRole("button", { name: /^胸 / });
+  await chest.click();
+  await expect(chest).toHaveAttribute("aria-pressed", "true");
+  await chest.click();
+  await expect(chest).toHaveAttribute("aria-pressed", "false");
   await expect(
     page.getByRole("heading", { name: "ベンチプレス" }),
   ).toBeVisible();
@@ -598,6 +611,14 @@ test("shows recorded exercises and multiple body-part lines", async ({
   await expect(
     page.getByRole("heading", { name: "ベンチプレスの推移" }),
   ).toBeVisible();
+  const slider = page.getByRole("slider", { name: "重量とREPの記録を選択" });
+  await expect(slider).toHaveValue("1");
+  await slider.press("ArrowLeft");
+  await expect(slider).toHaveAttribute("aria-valuetext", /20.00kg/);
+  await expect(
+    page.getByRole("link", { name: "記録を開く" }).first(),
+  ).toHaveAttribute("href", "/history/progress-day-1");
+  await page.locator(".filter-panel summary").click();
   await page.getByLabel("終了日").fill("2026-09-22");
   await expect(page.getByLabel("終了日")).toHaveValue("2026-09-22");
   await page.getByLabel("開始日").fill("2026-09-22");
@@ -607,6 +628,7 @@ test("shows recorded exercises and multiple body-part lines", async ({
   await expect(
     page.getByRole("heading", { name: "種目別の進捗" }),
   ).toBeVisible();
+  await page.waitForLoadState("networkidle");
   await expect(page.getByLabel("種目")).toHaveValue("");
 });
 

@@ -91,12 +91,16 @@ function Chart({
   title: string;
   points: readonly {
     id: string;
+    sessionId: string;
     startedAt: number;
     value: number;
     label: string;
   }[];
   valueLabel: string;
 }) {
+  const [offset, setOffset] = useState(0);
+  const index = Math.max(0, points.length - 1 - offset);
+  const current = points[index];
   const width = 640;
   const height = 180;
   const padding = 20;
@@ -109,19 +113,43 @@ function Chart({
       points.length === 1
         ? width / 2
         : padding + (index / (points.length - 1)) * (width - padding * 2),
-    y: height - padding - ((point.value - min) / span) * (height - padding * 2),
+    y:
+      max === min
+        ? height / 2
+        : height -
+          padding -
+          ((point.value - min) / span) * (height - padding * 2),
   }));
   return (
     <section className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5">
       <h2 className="font-medium">{title}</h2>
-      {points.length === 0 ? (
+      {!current ? (
         <p className="mt-3 text-sm text-[var(--muted)]">
           表示できる記録がありません。
         </p>
       ) : (
         <>
+          <div className="mt-3 flex items-center justify-between gap-2">
+            <output className="text-sm">
+              <span className="block text-[var(--muted)]">
+                {formatDate(current.startedAt)}
+              </span>
+              <strong className="block text-2xl">
+                {Number(current.value.toFixed(2))}
+                {valueLabel}
+              </strong>
+              {current.label}
+            </output>
+            <Link
+              className="grid min-h-11 shrink-0 place-items-center text-sm text-[var(--accent)]"
+              to="/history/$sessionId"
+              params={{ sessionId: current.sessionId }}
+            >
+              記録を開く
+            </Link>
+          </div>
           <svg
-            className="mt-4 h-44 w-full overflow-visible"
+            className="mt-3 h-auto w-full overflow-visible"
             viewBox={`0 0 ${width} ${height}`}
             role="img"
             aria-label={`${title}。${points.length}件`}
@@ -132,57 +160,76 @@ function Chart({
               strokeWidth="3"
               points={coords.map((point) => `${point.x},${point.y}`).join(" ")}
             />
-            {coords.map((point) => (
+            {coords.map((point, i) => (
               <circle
                 key={`${point.x}-${point.y}`}
                 cx={point.x}
                 cy={point.y}
-                r="4"
-                fill="var(--foreground)"
+                r={i === index ? 8 : 4}
+                fill={i === index ? "var(--accent)" : "var(--foreground)"}
               />
             ))}
           </svg>
-          <div className="mt-3 overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <caption className="sr-only">{title}の数値</caption>
-              <thead className="text-[var(--muted)]">
-                <tr>
-                  <th className="px-2 py-2 font-normal">日時</th>
-                  <th className="px-2 py-2 font-normal">値</th>
-                  <th className="px-2 py-2 font-normal">詳細</th>
-                  <th className="px-2 py-2 font-normal">補足</th>
-                </tr>
-              </thead>
-              <tbody>
-                {points.map((point) => (
-                  <tr
-                    key={point.id}
-                    className="border-t border-[var(--border)]"
-                  >
-                    <td className="px-2 py-2">{formatDate(point.startedAt)}</td>
-                    <td className="px-2 py-2">
-                      {point.value.toFixed(2)}
-                      {valueLabel}
-                    </td>
-                    <td className="px-2 py-2">
-                      <Link
-                        className="text-[var(--accent)] underline"
-                        to="/history/$sessionId"
-                        params={{
-                          sessionId: point.id.startsWith("prior:")
-                            ? ""
-                            : point.id,
-                        }}
-                      >
-                        記録
-                      </Link>
-                    </td>
-                    <td className="px-2 py-2">{point.label || "－"}</td>
+          {points.length > 1 && (
+            <input
+              type="range"
+              aria-label={`${title}の記録を選択`}
+              aria-valuetext={`${formatDate(current.startedAt)} ${current.value.toFixed(2)}${valueLabel} ${current.label}`}
+              min={0}
+              max={points.length - 1}
+              value={index}
+              onChange={(event) =>
+                setOffset(points.length - 1 - event.target.valueAsNumber)
+              }
+              className="block min-h-11 w-full"
+            />
+          )}
+          <details>
+            <summary className="py-3 text-sm text-[var(--muted)]">
+              数値一覧（{points.length}件）
+            </summary>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <caption className="sr-only">{title}の数値</caption>
+                <thead className="text-[var(--muted)]">
+                  <tr>
+                    <th className="px-2 py-2 font-normal">日時</th>
+                    <th className="px-2 py-2 font-normal">値</th>
+                    <th className="px-2 py-2 font-normal">詳細</th>
+                    <th className="px-2 py-2 font-normal">補足</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {points.map((point) => (
+                    <tr
+                      key={point.id}
+                      className="border-t border-[var(--border)]"
+                    >
+                      <td className="px-2 py-2">
+                        {formatDate(point.startedAt)}
+                      </td>
+                      <td className="px-2 py-2">
+                        {point.value.toFixed(2)}
+                        {valueLabel}
+                      </td>
+                      <td className="px-2 py-2">
+                        <Link
+                          className="text-[var(--accent)] underline"
+                          to="/history/$sessionId"
+                          params={{
+                            sessionId: point.sessionId,
+                          }}
+                        >
+                          記録
+                        </Link>
+                      </td>
+                      <td className="px-2 py-2">{point.label || "－"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </details>
         </>
       )}
     </section>
@@ -203,9 +250,10 @@ function BodyPartChart({
 }: {
   series: ReturnType<typeof bodyPartGrowthSeries>;
 }) {
+  const [focusPart, setFocusPart] = useState<BodyPart | null>(null);
   const width = 640;
   const height = 240;
-  const padding = 40;
+  const padding = 48;
   const dates = [
     ...new Set(
       series.flatMap(({ points }) => points.map((point) => point.date)),
@@ -220,11 +268,9 @@ function BodyPartChart({
   const low = Math.min(100, ...values) - 5;
   const high = Math.max(100, ...values) + 5;
   const x = (date: string) =>
-    dates.length === 1
-      ? width / 2
-      : padding +
-        ((Date.parse(`${date}T00:00:00Z`) - earliest) / span) *
-          (width - padding * 2);
+    padding +
+    ((Date.parse(`${date}T00:00:00Z`) - earliest) / span) *
+      (width - padding * 2);
   const y = (value: number) =>
     height - padding - ((value - low) / (high - low)) * (height - padding * 2);
 
@@ -238,10 +284,27 @@ function BodyPartChart({
         <p className="mt-4 text-sm text-[var(--muted)]">
           この期間にグラフへ表示できる記録はありません。
         </p>
+      ) : dates.length === 1 ? (
+        <>
+          <p className="mt-4 text-sm">{dates[0]} の指数</p>
+          <dl className="mt-2 flex flex-wrap gap-x-6 gap-y-2">
+            {series.map(({ part, points }) => (
+              <div className="flex items-baseline gap-2" key={part}>
+                <dt className="text-sm text-[var(--muted)]">{part}</dt>
+                <dd className="font-semibold tabular-nums">
+                  {points[0].value.toFixed(1)}
+                </dd>
+              </div>
+            ))}
+          </dl>
+          <p className="mt-3 text-sm text-[var(--muted)]">
+            期間内に2日分の記録がそろうと、グラフで変化を確認できます。
+          </p>
+        </>
       ) : (
         <>
           <svg
-            className="mt-4 h-60 w-full"
+            className="mt-4 max-h-60 w-full"
             viewBox={`0 0 ${width} ${height}`}
             role="img"
             aria-label={`部位別の成長。 ${series.map(({ part }) => part).join("、")}の${series.length}本の線`}
@@ -254,11 +317,14 @@ function BodyPartChart({
               stroke="var(--muted)"
               strokeDasharray="4 4"
             />
-            <text x={0} y={y(100) + 4} fill="var(--muted)" fontSize="12">
+            <text x={0} y={y(100) + 4} fill="var(--muted)" fontSize="20">
               100
             </text>
             {series.map(({ part, points }) => (
-              <g key={part}>
+              <g
+                key={part}
+                opacity={focusPart && focusPart !== part ? 0.12 : 1}
+              >
                 <polyline
                   fill="none"
                   stroke={partColors[part]}
@@ -282,59 +348,63 @@ function BodyPartChart({
                 ))}
               </g>
             ))}
-            <text x={padding} y={height - 6} fill="var(--muted)" fontSize="12">
-              {dates[0]}
-            </text>
-            <text
-              x={width - padding}
-              y={height - 6}
-              fill="var(--muted)"
-              fontSize="12"
-              textAnchor="end"
-            >
-              {dates.at(-1)}
-            </text>
           </svg>
+          <div className="flex justify-between text-xs text-[var(--muted)]">
+            <span>{dates[0]}</span>
+            <span>{dates.at(-1)}</span>
+          </div>
+
           <div className="mt-3 flex flex-wrap gap-3 text-sm">
             {series.map(({ part, points }) => (
-              <span key={part} className="inline-flex items-center gap-2">
+              <button
+                type="button"
+                key={part}
+                aria-pressed={focusPart === part}
+                className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[var(--border)] px-3 aria-pressed:border-[var(--foreground)] aria-pressed:bg-[var(--surface-2)]"
+                onClick={() => setFocusPart(focusPart === part ? null : part)}
+              >
                 <span
                   className="h-2.5 w-2.5 rounded-full"
                   style={{ backgroundColor: partColors[part] }}
                 />
                 {part} {points.at(-1)?.value.toFixed(1)}
-              </span>
+              </button>
             ))}
           </div>
-          <div className="mt-4 overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <caption className="sr-only">部位別成長指数の数値</caption>
-              <thead>
-                <tr>
-                  <th className="px-2 py-2 font-normal">日付</th>
-                  {series.map(({ part }) => (
-                    <th key={part} className="px-2 py-2 font-normal">
-                      {part}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {dates.map((date) => (
-                  <tr key={date} className="border-t border-[var(--border)]">
-                    <td className="px-2 py-2">{date}</td>
-                    {series.map(({ part, points }) => (
-                      <td key={part} className="px-2 py-2">
-                        {points
-                          .find((point) => point.date === date)
-                          ?.value.toFixed(1) ?? "－"}
-                      </td>
+          <details>
+            <summary className="mt-2 py-3 text-sm text-[var(--muted)]">
+              日別の指数（{dates.length}日）
+            </summary>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <caption className="sr-only">部位別成長指数の数値</caption>
+                <thead>
+                  <tr>
+                    <th className="px-2 py-2 font-normal">日付</th>
+                    {series.map(({ part }) => (
+                      <th key={part} className="px-2 py-2 font-normal">
+                        {part}
+                      </th>
                     ))}
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {dates.map((date) => (
+                    <tr key={date} className="border-t border-[var(--border)]">
+                      <td className="px-2 py-2">{date}</td>
+                      {series.map(({ part, points }) => (
+                        <td key={part} className="px-2 py-2">
+                          {points
+                            .find((point) => point.date === date)
+                            ?.value.toFixed(1) ?? "－"}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </details>
         </>
       )}
       <p className="mt-3 text-xs text-[var(--muted)]">
@@ -346,7 +416,9 @@ function BodyPartChart({
 
 function OverlayChart({
   points,
+  cycles,
 }: {
+  cycles: { id: string; startDate: string }[];
   points: readonly {
     id: string;
     sessionId: string;
@@ -390,7 +462,10 @@ function OverlayChart({
         (xValues.indexOf(value) / (xValues.length - 1)) * (width - padding * 2);
   const y = (value: number) =>
     height - padding - ((value - min) / span) * (height - padding * 2);
-  const colors = ["var(--accent)", "#d97706", "#0f766e"];
+  const colors = ["var(--accent)", "#f4b266", "#b2d979"];
+  const labels = new Map(cycles.map((cycle) => [cycle.id, cycle.startDate]));
+  const slots = [...new Set(points.map((point) => point.slotId))];
+  const legend = lineSegments.filter((segment) => segment.segmentIndex === 0);
 
   return (
     <section className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5 xl:col-span-2">
@@ -401,8 +476,24 @@ function OverlayChart({
         </p>
       ) : (
         <>
+          <div className="mt-3 flex flex-wrap gap-3 text-sm">
+            {legend.map(({ cycleId, slotId, seriesIndex }) => (
+              <span
+                key={`${cycleId}:${slotId}`}
+                className="inline-flex items-center gap-2"
+              >
+                <span
+                  className="size-2 rounded-full"
+                  style={{
+                    backgroundColor: colors[seriesIndex % colors.length],
+                  }}
+                />
+                {labels.get(cycleId)} / 枠{slots.indexOf(slotId) + 1}
+              </span>
+            ))}
+          </div>
           <svg
-            className="mt-4 h-52 w-full overflow-visible"
+            className="mt-4 max-h-52 w-full overflow-visible"
             viewBox={`0 0 ${width} ${height}`}
             role="img"
             aria-label={`サイクル比較。${points.length}件`}
@@ -412,7 +503,7 @@ function OverlayChart({
                 <polyline
                   key={[cycleId, slotId, segmentIndex].join(":")}
                   fill="none"
-                  stroke={colors[seriesIndex] ?? colors[0]}
+                  stroke={colors[seriesIndex % colors.length]}
                   strokeWidth="3"
                   points={points
                     .map((point) => [x(point.x), y(point.value)].join(","))
@@ -429,14 +520,15 @@ function OverlayChart({
                 fill="var(--foreground)"
               >
                 <title>
-                  {point.cycleId} {point.slotId} {point.x}:{" "}
+                  {labels.get(point.cycleId)} 枠
+                  {slots.indexOf(point.slotId) + 1} {point.x}:{" "}
                   {point.value.toFixed(2)}kg / {point.rep}REP
                 </title>
               </circle>
             ))}
           </svg>
           <div className="mt-3 overflow-x-auto">
-            <table className="w-full text-left text-sm">
+            <table className="w-full whitespace-nowrap text-left text-sm">
               <caption className="sr-only">サイクル比較の数値</caption>
               <thead className="text-[var(--muted)]">
                 <tr>
@@ -454,8 +546,10 @@ function OverlayChart({
                     key={`${point.id}-row`}
                     className="border-t border-[var(--border)]"
                   >
-                    <td className="px-2 py-2">{point.cycleId}</td>
-                    <td className="px-2 py-2">{point.slotId}</td>
+                    <td className="px-2 py-2">{labels.get(point.cycleId)}</td>
+                    <td className="px-2 py-2">
+                      枠{slots.indexOf(point.slotId) + 1}
+                    </td>
                     <td className="px-2 py-2">{point.x}</td>
                     <td className="px-2 py-2">
                       {point.value.toFixed(2)}kg / {point.rep}REP
@@ -520,6 +614,7 @@ function ProgressPage() {
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    event.currentTarget.closest("details")?.removeAttribute("open");
     void router.navigate({
       to: "/progress",
       search: {
@@ -532,22 +627,25 @@ function ProgressPage() {
   }
 
   const weightRep = analytics.charts.weightRep.map((point) => ({
-    id: point.sessionId,
+    id: point.id,
+    sessionId: point.sessionId,
     startedAt: point.startedAt,
     value: point.weightKg,
     label: `${point.rep}REP / RPE ${point.rpe ?? "未入力"}`,
   }));
   const e1rm = analytics.charts.e1rm.map((point) => ({
-    id: point.sessionId,
+    id: point.id,
+    sessionId: point.sessionId,
     startedAt: point.startedAt,
     value: point.e1rmKg,
     label: `${point.rep}REP`,
   }));
   const repPr = analytics.charts.repPr.map((point) => ({
-    id: point.sessionId,
+    id: point.id,
+    sessionId: point.sessionId,
     startedAt: point.startedAt,
     value: point.rep,
-    label: `${point.isPr ? "PR" : point.isBaseline ? "基準" : ""} / ${point.weightKg}kg`,
+    label: `${point.isPr ? "PR / " : point.isBaseline ? "基準 / " : ""}${point.weightKg}kg`,
   }));
   const overlay = analytics.charts.overlay.map((point) => ({
     id: point.id,
@@ -585,78 +683,103 @@ function ProgressPage() {
         <h1 className="mt-1 text-3xl font-semibold tracking-tight">進捗</h1>
       </header>
 
-      <form
-        className="grid gap-4 rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5 sm:grid-cols-2 lg:grid-cols-4"
-        onSubmit={submit}
-      >
-        <label className="grid gap-2 text-sm">
-          開始日
-          <input
-            className="min-h-11 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3"
-            type="date"
-            value={from}
-            onChange={(event) => setFrom(event.target.value)}
-          />
-        </label>
-        <label className="grid gap-2 text-sm">
-          終了日
-          <input
-            className="min-h-11 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3"
-            type="date"
-            value={to}
-            onChange={(event) => setTo(event.target.value)}
-          />
-        </label>
-        <label className="grid gap-2 text-sm">
-          種目
-          <select
-            className="min-h-11 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3"
-            value={exerciseId}
-            onChange={(event) => setExerciseId(event.target.value)}
+      <details className="filter-panel">
+        <summary>
+          表示条件
+          <span>
+            {selectedExercise?.name ?? "すべての種目"}{" "}
+            <span className="inline-block">
+              {analytics.from} 〜 {analytics.to}
+            </span>
+            {search.cycleIds.length
+              ? ` / ${search.cycleIds.length}サイクル`
+              : ""}
+          </span>
+        </summary>
+        <form
+          className="grid grid-cols-1 gap-4 px-4 pb-4 sm:grid-cols-2 lg:grid-cols-4"
+          onSubmit={submit}
+        >
+          <label className="grid gap-2 text-sm">
+            開始日
+            <input
+              type="date"
+              value={from}
+              onChange={(event) => setFrom(event.target.value)}
+            />
+          </label>
+          <label className="grid gap-2 text-sm">
+            終了日
+            <input
+              type="date"
+              min={from || undefined}
+              value={to}
+              onChange={(event) => setTo(event.target.value)}
+            />
+          </label>
+          <label className="grid gap-2 text-sm">
+            種目
+            <select
+              value={exerciseId}
+              onChange={(event) => setExerciseId(event.target.value)}
+            >
+              <option value="">すべての種目</option>
+              {recordedExercises.map((exercise) => (
+                <option key={exercise.id} value={exercise.id}>
+                  {exercise.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <Button className="min-h-11 self-end" type="submit">
+            適用
+          </Button>
+          <fieldset className="grid gap-2 text-sm sm:col-span-2 lg:col-span-4">
+            <legend>サイクル（最大3件）</legend>
+            <div className="flex flex-wrap gap-3">
+              {analytics.cycles.map((cycle) => (
+                <label
+                  key={cycle.id}
+                  className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[var(--border)] px-3"
+                >
+                  <input
+                    type="checkbox"
+                    checked={cycleIds.includes(cycle.id)}
+                    onChange={(event) =>
+                      setCycleIds((current) =>
+                        event.target.checked
+                          ? [...current, cycle.id].slice(-3)
+                          : current.filter((id) => id !== cycle.id),
+                      )
+                    }
+                  />
+                  {cycle.startDate} 開始
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        </form>
+        {(search.from ||
+          search.to ||
+          search.exerciseId ||
+          search.cycleIds.length > 0) && (
+          <Link
+            className="mx-4 mb-2 inline-flex min-h-11 items-center text-sm text-[var(--accent)]"
+            to="/progress"
+            search={{
+              from: undefined,
+              to: undefined,
+              exerciseId: undefined,
+              cycleIds: [],
+            }}
           >
-            <option value="">すべての種目</option>
-            {recordedExercises.map((exercise) => (
-              <option key={exercise.id} value={exercise.id}>
-                {exercise.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <Button className="self-end" type="submit">
-          適用
-        </Button>
-        <fieldset className="grid gap-2 text-sm sm:col-span-2 lg:col-span-4">
-          <legend>サイクル（最大3件）</legend>
-          <div className="flex flex-wrap gap-3">
-            {analytics.cycles.map((cycle) => (
-              <label
-                key={cycle.id}
-                className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[var(--border)] px-3"
-              >
-                <input
-                  type="checkbox"
-                  checked={cycleIds.includes(cycle.id)}
-                  onChange={(event) =>
-                    setCycleIds((current) =>
-                      event.target.checked
-                        ? [...current, cycle.id].slice(-3)
-                        : current.filter((id) => id !== cycle.id),
-                    )
-                  }
-                />
-                {cycle.id}
-              </label>
-            ))}
-          </div>
-        </fieldset>
-      </form>
-
-      <p className="text-sm text-[var(--muted)]">
-        {analytics.from}〜{analytics.to}。{analytics.rules.e1rm}
-      </p>
+            表示条件をリセット
+          </Link>
+        )}
+      </details>
       {!selectedExercise ? (
         <section>
-          <BodyPartChart series={partSeries} />
+          <BodyPartChart key={JSON.stringify(search)} series={partSeries} />
           <h2 className="mb-3 mt-6 text-lg font-semibold">種目別の進捗</h2>
           {recordedExercises.length === 0 ? (
             <p className="text-sm text-[var(--muted)]">
@@ -688,12 +811,15 @@ function ProgressPage() {
                     <h3 className="font-semibold">{exercise.name}</h3>
                     {first && latest ? (
                       <>
-                        <p className="mt-3 text-sm text-[var(--muted)]">
-                          初回 {formatDate(first.startedAt)}：
-                          {performanceLabel(first)}
-                        </p>
-                        <p className="mt-1 font-medium">
-                          直近 {formatDate(latest.startedAt)}：
+                        {points.length > 1 && (
+                          <p className="mt-3 text-sm text-[var(--muted)]">
+                            初回 {formatDate(first.startedAt)}：
+                            {performanceLabel(first)}
+                          </p>
+                        )}
+                        <p className="mt-2 font-medium">
+                          {points.length === 1 ? "初回・直近" : "直近"}{" "}
+                          {formatDate(latest.startedAt)}：
                           {performanceLabel(latest)}
                         </p>
                         {change !== null ? (
@@ -711,14 +837,27 @@ function ProgressPage() {
           )}
         </section>
       ) : (
-        <div className="grid gap-4 xl:grid-cols-2">
+        <div
+          key={JSON.stringify(search)}
+          className="grid grid-cols-1 gap-4 xl:grid-cols-2"
+        >
+          <Link
+            className="inline-flex min-h-11 items-center justify-self-start text-sm text-[var(--accent)] xl:col-span-2"
+            to="/progress"
+            search={{ ...search, exerciseId: undefined }}
+          >
+            ← 種目一覧へ戻る
+          </Link>
           <h2 className="text-xl font-semibold xl:col-span-2">
             {selectedExercise.name}の推移
           </h2>
           <Chart title="重量とREP" points={weightRep} valueLabel="kg" />
           <Chart title="e1RM" points={e1rm} valueLabel="kg" />
           <Chart title="REP PR" points={repPr} valueLabel="REP" />
-          <OverlayChart points={overlay} />
+          <OverlayChart points={overlay} cycles={analytics.cycles} />
+          <p className="text-sm text-[var(--muted)] xl:col-span-2">
+            {analytics.rules.e1rm}
+          </p>
         </div>
       )}
       {selectedExercise && analytics.charts.sameRpe.length > 0 ? (
