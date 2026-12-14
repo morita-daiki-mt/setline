@@ -85,6 +85,13 @@
       "when": 1790346111109,
       "tag": "0011_mute_black_crow",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1791257648721,
+      "tag": "0012_daily_mysterio",
+      "breakpoints": true
     }
   ]
 }

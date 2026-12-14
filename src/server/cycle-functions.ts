@@ -64,6 +64,7 @@ type SlotRow = {
   repMin: number;
   repMax: number;
   targetRpe: number | null;
+  targetsByWeek: string | null;
   restMinSeconds: number;
   restMaxSeconds: number;
   ruleId: string | null;
@@ -260,6 +261,13 @@ function slotSnapshot(row: SlotRow): SlotSnapshot {
     repMin: row.repMin,
     repMax: row.repMax,
     targetRpe: row.targetRpe,
+    ...(row.targetsByWeek
+      ? {
+          targetsByWeek: JSON.parse(
+            row.targetsByWeek,
+          ) as SlotSnapshot["targetsByWeek"],
+        }
+      : {}),
     restMinSeconds: row.restMinSeconds,
     restMaxSeconds: row.restMaxSeconds,
   };
@@ -305,7 +313,7 @@ async function readProgram(
   const slots = await all<SlotRow>(
     db,
     `SELECT ps.id, ps.dayId, ps.orderIndex, ps.name, ps.setCount,
-              ps.repMin, ps.repMax, ps.targetRpe,
+              ps.repMin, ps.repMax, ps.targetRpe, ps.targetsByWeek,
               ps.restMinSeconds, ps.restMaxSeconds, ps.ruleId,
               ir.name AS ruleName, ir.weekStart AS ruleWeekStart,
               ir.weekEnd AS ruleWeekEnd, ir.inputKind AS ruleInputKind,
@@ -1057,6 +1065,7 @@ export const createProgram = createServerFn({ method: "POST" })
           slot.restMinSeconds,
           slot.restMaxSeconds,
           slot.ruleId,
+          slot.targetsByWeek ? JSON.stringify(slot.targetsByWeek) : null,
         ]);
         [...new Set(slot.exerciseIds)].forEach((exerciseId, optionIndex) => {
           optionRows.push([
@@ -1082,8 +1091,8 @@ export const createProgram = createServerFn({ method: "POST" })
         DB.prepare(
           `INSERT INTO exercise_slot
            (id, dayId, orderIndex, name, setCount, repMin, repMax,
-            targetRpe, restMinSeconds, restMaxSeconds, ruleId)
-           VALUES ${rows.map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").join(", ")}`,
+            targetRpe, restMinSeconds, restMaxSeconds, ruleId, targetsByWeek)
+           VALUES ${rows.map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").join(", ")}`,
         ).bind(...rows.flat()),
       );
     }

@@ -165,6 +165,7 @@ export const exerciseSlot = sqliteTable(
     repMin: integer().notNull(),
     repMax: integer().notNull(),
     targetRpe: real(),
+    targetsByWeek: text(),
     restMinSeconds: integer().notNull(),
     restMaxSeconds: integer().notNull(),
     ruleId: text().references(() => intensityRule.id, {

@@ -19,6 +19,13 @@ export interface ExerciseSnapshot {
   referenceUrl: string | null;
 }
 
+export interface WeeklySlotTargets {
+  repMin: number;
+  repMax: number;
+  repMaxPlus?: boolean;
+  rpes: (number | { min: number; max: number } | null)[];
+}
+
 export interface SlotSnapshot {
   id: string;
   name: string;
@@ -27,8 +34,36 @@ export interface SlotSnapshot {
   repMin: number;
   repMax: number;
   targetRpe: number | null;
+  targetsByWeek?: WeeklySlotTargets[];
+  setTargetRpes?: (number | null)[];
+  setTargetRpeMaxes?: (number | null)[];
+  repMaxPlus?: boolean;
   restMinSeconds: number;
   restMaxSeconds: number;
+}
+
+export function slotForWeek(
+  slot: SlotSnapshot,
+  week: number,
+  targetRpe = slot.targetRpe,
+): SlotSnapshot {
+  const targets = slot.targetsByWeek?.[week - 1];
+  if (!targets) return { ...slot, targetRpe };
+  const rpes = targets.rpes.map((rpe) =>
+    typeof rpe === "number" ? rpe : (rpe?.min ?? null),
+  );
+  return {
+    ...slot,
+    repMin: targets.repMin,
+    repMax: targets.repMax,
+    repMaxPlus: targets.repMaxPlus ?? false,
+    setCount: targets.rpes.length,
+    targetRpe: rpes[0] ?? targetRpe,
+    setTargetRpes: rpes,
+    setTargetRpeMaxes: targets.rpes.map((rpe) =>
+      typeof rpe === "number" ? null : (rpe?.max ?? null),
+    ),
+  };
 }
 
 export interface RuleSnapshot {

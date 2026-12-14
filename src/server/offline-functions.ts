@@ -1,4 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
+import { slotForWeek } from "#/domain/cycles";
 import {
   type HistoricalSet,
   type RecommendationSnapshot,
@@ -275,20 +276,25 @@ async function buildOfflineStartTemplate(
   const exercises: OfflineStartTemplate["exercises"] = [];
   for (const [index, selection] of selections.results.entries()) {
     const snapshot = JSON.parse(selection.snapshot) as SelectionSnapshot;
+    const slot = slotForWeek(
+      snapshot.slot,
+      cycle.currentWeek,
+      selection.targetRpe,
+    );
     const recommendationInput = {
       ownerId,
       exerciseId: selection.exerciseId,
       slotId: selection.slotId,
       weightGrams: selection.weightGrams ?? 0,
       currentRep: selection.rep ?? 0,
-      repMin: snapshot.slot.repMin,
-      repMax: snapshot.slot.repMax,
+      repMin: slot.repMin,
+      repMax: slot.repMax,
       targetRpe: selection.targetRpe,
       restSeconds: snapshot.slot.restMaxSeconds,
       minIncrementGrams: snapshot.exercise.minIncrementGrams,
       weightMode: snapshot.exercise.weightMode,
       history: comparableHistory.results,
-      setCount: snapshot.slot.setCount,
+      setCount: slot.setCount,
       isPrimary: index === 0,
     } as const;
     const calculatedRecommendation = recommendSet(recommendationInput);
@@ -327,11 +333,7 @@ async function buildOfflineStartTemplate(
         provenance: null,
       });
     });
-    for (
-      let orderIndex = 0;
-      orderIndex < snapshot.slot.setCount;
-      orderIndex += 1
-    ) {
+    for (let orderIndex = 0; orderIndex < slot.setCount; orderIndex += 1) {
       sets.push({
         id: crypto.randomUUID(),
         sessionExerciseId,
@@ -344,7 +346,7 @@ async function buildOfflineStartTemplate(
         actualRep: null,
         leftRep: null,
         rightRep: null,
-        targetRpe: selection.targetRpe,
+        targetRpe: slot.setTargetRpes?.[orderIndex] ?? slot.targetRpe,
         rpe: null,
         restSeconds: snapshot.slot.restMaxSeconds,
         restEndsAt: null,
@@ -361,7 +363,7 @@ async function buildOfflineStartTemplate(
       orderIndex: index,
       status: "pending",
       exercise: snapshot.exercise,
-      slot: snapshot.slot,
+      slot,
       recommendation: {
         ...recommendation,
         source:

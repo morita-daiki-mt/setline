@@ -18,6 +18,7 @@ function applyForwardMigration(db: DatabaseSync) {
   try {
     db.exec(readFileSync("drizzle/0003_spotty_galactus.sql", "utf8"));
     db.exec(readFileSync("drizzle/0004_round_pet_avengers.sql", "utf8"));
+    db.exec(readFileSync("drizzle/0012_daily_mysterio.sql", "utf8"));
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
@@ -120,6 +121,29 @@ function input(
 let currentDb: DatabaseSync | undefined;
 
 describe("imported-size menus", () => {
+  it("keeps weekly targets in confirmed cycle selections", async () => {
+    const { db, DB } = fixture();
+    currentDb = db;
+    const targetsByWeek = [
+      { repMin: 4, repMax: 9, rpes: [6, 8] },
+      { repMin: 7, repMax: 11, rpes: [9, 10] },
+    ];
+    db.prepare(
+      "UPDATE exercise_slot SET targetsByWeek = ? WHERE id = 'slot-a'",
+    ).run(JSON.stringify(targetsByWeek));
+    await confirmCycleForOwner(
+      DB,
+      "owner-a",
+      input("program-a", "slot-a", "exercise-a1"),
+    );
+    const row = db
+      .prepare(
+        "SELECT snapshot FROM cycle_slot_selection WHERE slotId = 'slot-a'",
+      )
+      .get() as { snapshot: string };
+    expect(JSON.parse(row.snapshot).slot.targetsByWeek).toEqual(targetsByWeek);
+  });
+
   it.each([24, 32])("confirms and edits a %i-slot menu", async (slotCount) => {
     const fixtureDb = fixture();
     currentDb = fixtureDb.db;

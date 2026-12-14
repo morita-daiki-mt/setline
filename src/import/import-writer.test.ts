@@ -31,6 +31,7 @@ const migrations = [
   "0009_sour_cable",
   "0010_spotty_the_hand",
   "0011_mute_black_crow",
+  "0012_daily_mysterio",
 ];
 
 const source: Provenance = {

@@ -38,6 +38,7 @@ const migrations = [
   "0009_sour_cable",
   "0010_spotty_the_hand",
   "0011_mute_black_crow",
+  "0012_daily_mysterio",
 ];
 
 function selectionSnapshot({
@@ -373,6 +374,60 @@ describe("online workout session core", () => {
     expect(
       (await getWorkoutDashboardForOwner(DB, "owner-a")).cycle,
     ).toMatchObject({ currentWeek: 2, suggestedDayId: "day-4" });
+  });
+
+  it.each([
+    1, 2, 3,
+  ])("uses Week %i targets for both online and offline starts", async (week) => {
+    const { db, DB } = fixture();
+    currentDb = db;
+    const targets = [
+      { repMin: 4, repMax: 9, rpes: [6, 8] },
+      { repMin: 7, repMax: 11, rpes: [8, { min: 9, max: 10 }] },
+      { repMin: 3, repMax: 6, repMaxPlus: true, rpes: [9.5] },
+    ];
+    db.prepare("UPDATE cycle SET currentWeek = ? WHERE id = 'cycle-a'").run(
+      week,
+    );
+    db.prepare(
+      "UPDATE cycle_slot_selection SET snapshot = json_set(snapshot, '$.slot.targetsByWeek', json(?)) WHERE slotId = 'slot-press'",
+    ).run(JSON.stringify(targets));
+    const bootstrap = await getOfflineBootstrapForOwner(
+      DB,
+      "owner-a",
+      "00000000-0000-4000-8000-000000000031",
+      "Test browser",
+    );
+    const offline = bootstrap.startTemplate?.exercises.find(
+      (exercise) => exercise.slotId === "slot-press",
+    );
+    await startWorkoutForOwner(DB, "owner-a", {
+      dayId: "day-1",
+      readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
+    });
+    const online = (
+      await getWorkoutDashboardForOwner(DB, "owner-a")
+    ).activeSession?.exercises.find(
+      (exercise) => exercise.slotId === "slot-press",
+    );
+    const expected = targets[week - 1];
+    for (const exercise of [online, offline]) {
+      expect(exercise?.slot).toMatchObject({
+        repMin: expected.repMin,
+        repMax: expected.repMax,
+        setCount: expected.rpes.length,
+      });
+      expect(
+        exercise?.sets
+          .filter((set) => set.kind === "work")
+          .map((set) => set.targetRpe),
+      ).toEqual(
+        expected.rpes.map((rpe) => (typeof rpe === "number" ? rpe : rpe.min)),
+      );
+    }
+    expect(online?.slot).toEqual(expect.objectContaining(offline?.slot ?? {}));
+    if (week === 2) expect(online?.slot.setTargetRpeMaxes).toEqual([null, 10]);
+    if (week === 3) expect(online?.slot.repMaxPlus).toBe(true);
   });
 
   it("starts with the revised Week 1 exercise and target", async () => {

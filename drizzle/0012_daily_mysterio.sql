@@ -1,0 +1,1 @@
+ALTER TABLE `exercise_slot` ADD `targetsByWeek` text;

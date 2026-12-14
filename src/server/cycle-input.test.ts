@@ -50,6 +50,29 @@ function cycleInput(selectionCount: number) {
 }
 
 describe("M3 input validation", () => {
+  it("validates weekly REP and per-set RPE targets", () => {
+    expect(
+      createProgramInputSchema.safeParse(
+        programInput([1], 1, {
+          targetsByWeek: [
+            { repMin: 4, repMax: 9, rpes: [6, { min: 9, max: 10 }] },
+          ],
+        }),
+      ).success,
+    ).toBe(true);
+    for (const targets of [
+      { repMin: 10, repMax: 4, rpes: [8] },
+      { repMin: 4, repMax: 9, rpes: [] },
+      { repMin: 4, repMax: 9, rpes: [5] },
+      { repMin: 4, repMax: 9, rpes: [{ min: 10, max: 9 }] },
+    ])
+      expect(
+        createProgramInputSchema.safeParse(
+          programInput([1], 1, { targetsByWeek: [targets] }),
+        ).success,
+      ).toBe(false);
+  });
+
   it("accepts kg exercises and the documented RPE values only", () => {
     expect(
       manageExerciseInputSchema.safeParse({

@@ -10,6 +10,31 @@ const rpe = z.union([
   z.literal(10),
 ]);
 const nullableRpe = rpe.nullable().default(null);
+const weeklySlotTargetsSchema = z
+  .object({
+    repMin: z.number().int().min(1).max(100),
+    repMax: z.number().int().min(1).max(100),
+    repMaxPlus: z.boolean().optional(),
+    rpes: z
+      .array(
+        z
+          .union([
+            rpe,
+            z
+              .object({ min: rpe, max: rpe })
+              .refine((range) => range.min <= range.max, {
+                message: "RPE range must be ascending",
+              }),
+          ])
+          .nullable(),
+      )
+      .min(1)
+      .max(50),
+  })
+  .refine((targets) => targets.repMin <= targets.repMax, {
+    path: ["repMax"],
+    message: "repMax must be at least repMin",
+  });
 export const MAX_PROGRAM_SLOTS = 32;
 export const MAX_PROGRAM_OPTIONS = 100;
 
@@ -45,6 +70,11 @@ export const createProgramInputSchema = z
                   repMin: z.number().int().min(1).max(100),
                   repMax: z.number().int().min(1).max(100),
                   targetRpe: nullableRpe,
+                  targetsByWeek: z
+                    .array(weeklySlotTargetsSchema)
+                    .min(1)
+                    .max(52)
+                    .optional(),
                   restMinSeconds: z.number().int().min(0).max(3600),
                   restMaxSeconds: z.number().int().min(0).max(3600),
                   ruleId: z.string().trim().min(1).nullable().default(null),

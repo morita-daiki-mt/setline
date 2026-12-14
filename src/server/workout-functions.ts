@@ -1,5 +1,9 @@
 import { createServerFn } from "@tanstack/react-start";
-import type { WeightMode } from "#/domain/cycles";
+import {
+  type SlotSnapshot,
+  slotForWeek,
+  type WeightMode,
+} from "#/domain/cycles";
 import {
   type HistoricalSet,
   MAX_RECOMMENDATION_WEIGHT_GRAMS,
@@ -96,17 +100,7 @@ export type SelectionSnapshot = {
     note: string | null;
     referenceUrl: string | null;
   };
-  slot: {
-    id: string;
-    name: string;
-    orderIndex: number;
-    setCount: number;
-    repMin: number;
-    repMax: number;
-    targetRpe: number | null;
-    restMinSeconds: number;
-    restMaxSeconds: number;
-  };
+  slot: SlotSnapshot;
   rule: {
     excludeFromProgression: boolean;
   } | null;
@@ -742,6 +736,11 @@ export async function startWorkoutForOwner(
       continue;
     }
     const snapshot = parseSnapshot<SelectionSnapshot>(selection.snapshot);
+    const slot = slotForWeek(
+      snapshot.slot,
+      cycle.currentWeek,
+      selection.targetRpe,
+    );
     const sessionExerciseId =
       data.sessionExerciseIds?.[selectionIndex] ?? crypto.randomUUID();
     const recommendationInput = {
@@ -750,14 +749,14 @@ export async function startWorkoutForOwner(
       slotId: selection.slotId,
       weightGrams: selection.weightGrams,
       currentRep: selection.rep,
-      repMin: snapshot.slot.repMin,
-      repMax: snapshot.slot.repMax,
+      repMin: slot.repMin,
+      repMax: slot.repMax,
       targetRpe: selection.targetRpe,
       restSeconds: snapshot.slot.restMaxSeconds,
       minIncrementGrams: snapshot.exercise.minIncrementGrams,
       weightMode: snapshot.exercise.weightMode,
       history: comparableHistory,
-      setCount: snapshot.slot.setCount,
+      setCount: slot.setCount,
       isPrimary: selectionIndex === 0,
     } as const;
     const calculatedRecommendation = recommendSet(recommendationInput);
@@ -787,7 +786,7 @@ export async function startWorkoutForOwner(
       exerciseId: selection.exerciseId,
       orderIndex: snapshot.slot.orderIndex,
       exerciseSnapshot: JSON.stringify(snapshot.exercise),
-      slotSnapshot: JSON.stringify({ ...snapshot.slot, rule: snapshot.rule }),
+      slotSnapshot: JSON.stringify({ ...slot, rule: snapshot.rule }),
       recommendationSnapshot: JSON.stringify(recommendationSnapshot),
     });
     recommendation.warmup.forEach((warmup, orderIndex) => {
@@ -803,11 +802,7 @@ export async function startWorkoutForOwner(
       });
       setIdIndex += 1;
     });
-    for (
-      let orderIndex = 0;
-      orderIndex < snapshot.slot.setCount;
-      orderIndex += 1
-    ) {
+    for (let orderIndex = 0; orderIndex < slot.setCount; orderIndex += 1) {
       sets.push({
         id: data.setIds?.[setIdIndex] ?? crypto.randomUUID(),
         sessionExerciseId,
@@ -815,7 +810,7 @@ export async function startWorkoutForOwner(
         orderIndex,
         recommendedWeightGrams: recommendation.weightGrams,
         recommendedRep: recommendation.reps[orderIndex] ?? recommendation.rep,
-        targetRpe: selection.targetRpe,
+        targetRpe: slot.setTargetRpes?.[orderIndex] ?? slot.targetRpe,
         restSeconds: snapshot.slot.restMaxSeconds,
       });
       setIdIndex += 1;
