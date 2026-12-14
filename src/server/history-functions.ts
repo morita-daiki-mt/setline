@@ -30,6 +30,7 @@ type HistoryRow = {
   cycleId: string;
   week: number;
   dayName: string;
+  exerciseNames: string | null;
   completedSetCount: number;
   skipCount: number;
   bodyWeightGrams: number | null;
@@ -127,6 +128,10 @@ export async function getHistoryForOwner(
      )
      SELECT ws.id, ws.revision, ws.startedAt, ws.endedAt, ws.status,
             ws.cycleId, ws.week, pd.name AS dayName,
+            (SELECT group_concat(COALESCE(json_extract(se.exerciseSnapshot, '$.name'), e.name), ' / ' ORDER BY se.orderIndex)
+             FROM session_exercise se
+             JOIN exercise e ON e.id = se.exerciseId AND e.ownerId = ws.ownerId
+             WHERE se.sessionId = ws.id) AS exerciseNames,
             COALESCE(set_counts.completedSetCount, 0) AS completedSetCount,
             COALESCE(set_counts.skipCount, 0) AS skipCount,
             sr.bodyWeightGrams, substr(rv.note, 1, 100) AS noteExcerpt
@@ -150,10 +155,36 @@ export async function getHistoryForOwner(
     data.limit + 1,
   );
 
+  const exercises = data.cursor
+    ? []
+    : await all<{ id: string; name: string }>(
+        db,
+        `SELECT DISTINCT e.id, e.name FROM exercise e
+     JOIN session_exercise se ON se.exerciseId = e.id
+     JOIN workout_session ws ON ws.id = se.sessionId
+     WHERE e.ownerId = ? AND ws.ownerId = ?
+       AND ws.status IN ('completed','partially-completed','cancelled')
+     ORDER BY e.name, e.id`,
+        ownerId,
+        ownerId,
+      );
+  const cycles = data.cursor
+    ? []
+    : await all<{ id: string; startDate: string; name: string }>(
+        db,
+        `SELECT c.id, c.startDate, p.name FROM cycle c
+     JOIN program p ON p.id = c.programId
+     WHERE c.ownerId = ? AND p.ownerId = ?
+     ORDER BY c.createdAt DESC, c.id DESC`,
+        ownerId,
+        ownerId,
+      );
   const items = rows.slice(0, data.limit);
   const last = items.at(-1);
   return {
     items,
+    exercises,
+    cycles,
     nextCursor:
       rows.length > data.limit && last
         ? { startedAt: last.startedAt, id: last.id }

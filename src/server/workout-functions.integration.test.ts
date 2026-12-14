@@ -2226,6 +2226,13 @@ describe("online workout session core", () => {
         "owner-a",
         getHistoryInputSchema.parse({ limit: 20 }),
       );
+      expect(firstPage.exercises).toEqual([
+        { id: "exercise-press", name: "Press" },
+      ]);
+      expect(firstPage.cycles).toContainEqual(
+        expect.objectContaining({ id: "cycle-a", name: "Program A" }),
+      );
+      expect(firstPage.items[0]?.exerciseNames).toBe("Press");
       expect(firstPage.items).toHaveLength(20);
       expect(firstPage.items[0]?.id).toBe("history-session-22");
       expect(firstPage.items.at(-1)?.id).toBe("history-session-03");

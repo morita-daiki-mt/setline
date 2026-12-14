@@ -316,7 +316,7 @@ test("shows a completed workout in history and opens its snapshot", async ({
   await page.getByRole("button", { name: "トレーニングを開始" }).click();
   await page.getByRole("button", { name: "部分完了", exact: true }).click();
   await expect(
-    page.locator("p:visible").filter({ hasText: /partially-completed/ }),
+    page.locator("p:visible").filter({ hasText: /部分完了/ }),
   ).toBeVisible();
 
   await page.getByRole("link", { name: "履歴" }).first().click();
@@ -340,6 +340,129 @@ test("shows a completed workout in history and opens its snapshot", async ({
   ).toHaveCount(3);
 });
 
+test("opens a history day and edits only the selected exercise", async ({
+  context,
+  page,
+}, testInfo) => {
+  await useWorkoutFixture(context, testInfo);
+  execFileSync(
+    "pnpm",
+    [
+      "exec",
+      "cf",
+      "d1",
+      "raw",
+      "00000000-0000-4000-8000-000000000001",
+      "--local",
+      "--persist-to",
+      "/tmp/setline-e2e",
+      "--sql",
+      `INSERT INTO exercise
+         (id, ownerId, name, weightMode, unit, minIncrementGrams, createdAt, updatedAt)
+       VALUES ('e2e-unilateral', 'e2e-owner', 'E2E片側ロー', 'unilateral', 'kg', 1000, 0, 0);
+       INSERT INTO workout_session
+         (id, ownerId, cycleId, dayId, week, status, startedAt, endedAt, revision)
+       VALUES ('e2e-history-edit', 'e2e-owner', 'e2e-cycle', 'e2e-day', 1,
+         'completed', 1788220800000, 1788224400000, 0);
+       INSERT INTO session_exercise
+         (id, sessionId, slotId, exerciseId, orderIndex, status,
+          exerciseSnapshot, slotSnapshot, recommendationSnapshot)
+       SELECT 'e2e-history-press', 'e2e-history-edit', 'e2e-slot', 'e2e-exercise', 0,
+         'completed', json_extract(snapshot, '$.exercise'), json_extract(snapshot, '$.slot'),
+         '{"weightGrams":20000,"rep":8}' FROM cycle_slot_selection WHERE id = 'e2e-selection';
+       INSERT INTO session_exercise
+         (id, sessionId, slotId, exerciseId, orderIndex, status,
+          exerciseSnapshot, slotSnapshot, recommendationSnapshot)
+       SELECT 'e2e-history-row', 'e2e-history-edit', 'e2e-row-slot', 'e2e-unilateral', 1,
+         'completed', json_set(exerciseSnapshot, '$.id', 'e2e-unilateral',
+           '$.name', 'E2E片側ロー', '$.weightMode', 'unilateral'), slotSnapshot,
+         '{"weightGrams":15000,"rep":7}' FROM session_exercise WHERE id = 'e2e-history-press';
+       INSERT INTO set_log
+         (id, sessionExerciseId, kind, orderIndex, status, actualWeightGrams, actualRep, leftRep, rightRep, rpe)
+       VALUES ('e2e-press-set', 'e2e-history-press', 'work', 0, 'completed', 20000, 8, NULL, NULL, 8),
+              ('e2e-row-set', 'e2e-history-row', 'work', 0, 'completed', 15000, NULL, 6, 7, 9);
+       INSERT INTO session_readiness (sessionId, bodyWeightGrams, sleepHours, fatigue)
+       VALUES ('e2e-history-edit', 70000, 7, 3);
+       INSERT INTO session_review (sessionId, quickReview, note)
+       VALUES ('e2e-history-edit', 'good', '保持するメモ');`,
+    ],
+    { stdio: "ignore" },
+  );
+
+  await page.goto("/history");
+  // PCでは日時リンク以外のセル、SPでは日程カードをクリックする。
+  await page
+    .getByText("Week 1 / Day E2E", { exact: true })
+    .filter({ visible: true })
+    .click({ force: true });
+  await expect(page.getByRole("heading", { name: "履歴詳細" })).toBeVisible();
+  const press = page.locator("article").filter({
+    has: page.getByRole("heading", { name: "E2Eプレス", exact: true }),
+  });
+  const row = page.locator("article").filter({
+    has: page.getByRole("heading", { name: "E2E片側ロー", exact: true }),
+  });
+  await expect(
+    press.getByRole("cell", { name: "20kg × 8REP", exact: true }),
+  ).toBeVisible();
+  await expect(
+    row.getByRole("cell", { name: "15kg × 左6 / 右7REP", exact: true }),
+  ).toBeVisible();
+  await press.getByRole("button", { name: "記録を編集" }).click();
+  await expect(
+    row.getByRole("table", { name: "E2E片側ローのセット記録" }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: /^体重:/ })).toHaveCount(0);
+  const work = press.locator("tbody tr").first();
+  await selectPopupNumber(page, "重量", "22.0kg", work);
+  await selectPopupNumber(page, "REP", "9", work);
+  await selectPopupNumber(page, "RPE", "9", work);
+  if (testInfo.project.name === "mobile") {
+    expect(
+      await work.evaluate(
+        (element) => element.scrollWidth <= element.clientWidth,
+      ),
+    ).toBe(true);
+  }
+  await page.screenshot({
+    path: testInfo.outputPath("history-exercise-editing.png"),
+    fullPage: true,
+  });
+  await press.getByRole("button", { name: "記録を保存" }).click();
+  await expect(
+    press.getByRole("cell", { name: "22kg × 9REP", exact: true }),
+  ).toBeVisible();
+  await page.reload();
+  await expect(
+    press.getByRole("cell", { name: "22kg × 9REP", exact: true }),
+  ).toBeVisible();
+  await expect(
+    row.getByRole("cell", { name: "15kg × 左6 / 右7REP", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("70kg", { exact: true })).toBeVisible();
+  await expect(page.getByText("保持するメモ", { exact: true })).toBeVisible();
+
+  await press.getByRole("button", { name: "記録を編集" }).click();
+  await selectPopupNumber(page, "REP", "10", work);
+  await press.getByRole("button", { name: "キャンセル" }).click();
+  await press.getByRole("button", { name: "記録を編集" }).click();
+  await expect(
+    work.getByRole("button", { name: "REP: 9", exact: true }),
+  ).toBeVisible();
+  await press.getByRole("button", { name: "キャンセル" }).click();
+
+  await row.getByRole("button", { name: "記録を編集" }).click();
+  await selectPopupNumber(page, "左REP", "8", row);
+  await row.getByRole("button", { name: "記録を保存" }).click();
+  await page.reload();
+  await expect(
+    row.getByRole("cell", { name: "15kg × 左8 / 右7REP", exact: true }),
+  ).toBeVisible();
+  await expect(
+    press.getByRole("cell", { name: "22kg × 9REP", exact: true }),
+  ).toBeVisible();
+});
+
 test("edits a history record and opens progress", async ({
   context,
   page,
@@ -350,12 +473,12 @@ test("edits a history record and opens progress", async ({
   await page.getByRole("button", { name: "トレーニングを開始" }).click();
   await page.getByRole("button", { name: "部分完了", exact: true }).click();
   await expect(
-    page.locator("p:visible").filter({ hasText: /partially-completed/ }),
+    page.locator("p:visible").filter({ hasText: /部分完了/ }),
   ).toBeVisible();
 
   await page.getByRole("link", { name: "履歴" }).first().click();
   await page.locator('a[href^="/history/"]:visible').click();
-  await page.getByRole("button", { name: "編集" }).click();
+  await page.getByRole("button", { name: "編集", exact: true }).click();
   const condition = page
     .getByRole("heading", { name: "コンディション" })
     .locator("..");
@@ -538,7 +661,9 @@ test("keeps delayed history pages out of a new filter and renders missing readin
   await page.route("**/_serverFn/*", delayPage);
   await page.getByRole("button", { name: "さらに表示" }).click();
   await pending;
-  await page.getByLabel("サイクルID").fill("nonexistent-cycle");
+  await page.locator(".filter-panel summary").click();
+  await page.getByLabel("サイクル").selectOption("e2e-cycle");
+  await page.getByLabel("開始日").fill("2027-01-01");
   await page.getByRole("button", { name: "絞り込む" }).click();
   await expect(
     page.getByText("条件に一致する履歴はありません。"),
@@ -552,6 +677,8 @@ test("keeps delayed history pages out of a new filter and renders missing readin
   await page.waitForLoadState("networkidle");
   await expect(page.locator('a[href^="/history/"]:visible')).toHaveCount(0);
   await expect(page.getByRole("button", { name: "さらに表示" })).toHaveCount(0);
+  await page.getByRole("link", { name: "絞り込みを解除" }).click();
+  await expect(page.locator('a[href^="/history/"]:visible')).toHaveCount(20);
   await page.goto("/history/history-e2e-1");
   await expect(
     page.getByRole("heading", { name: "履歴詳細", exact: true }),

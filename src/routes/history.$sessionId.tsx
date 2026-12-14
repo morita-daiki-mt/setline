@@ -2,6 +2,7 @@ import { Button } from "@heroui/react";
 import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { useState } from "react";
 import { NumberWheel, numberValues } from "#/components/number-wheel";
+import { recordStatusLabels, statusLabels } from "#/components/workout-labels";
 import { skipReasons } from "#/domain/workouts";
 import { unwrapServerResponse } from "#/lib/server-response";
 import {
@@ -27,14 +28,6 @@ export const Route = createFileRoute("/history/$sessionId")({
   },
   component: HistoryDetail,
 });
-
-const statusLabels = {
-  "in-progress": "進行中",
-  paused: "一時中断",
-  completed: "完了",
-  "partially-completed": "部分完了",
-  cancelled: "取消",
-} as const;
 
 const setKindLabels = {
   warmup: "ウォームアップ",
@@ -117,6 +110,9 @@ function HistoryDetail() {
   const { detail, offline } = Route.useLoaderData();
   const router = useRouter();
   const [editing, setEditing] = useState(false);
+  const [editingExerciseId, setEditingExerciseId] = useState<string | null>(
+    null,
+  );
   const [sets, setSets] = useState<DraftSet[]>([]);
   const [initialSets, setInitialSets] = useState<DraftSet[]>([]);
   const [bodyWeight, setBodyWeight] = useState("");
@@ -151,7 +147,7 @@ function HistoryDetail() {
 
   const history = detail;
 
-  function beginEdit() {
+  function beginEdit(exerciseId: string | null = null) {
     const nextSets = draftSets(history);
     setSets(nextSets);
     setInitialSets(nextSets);
@@ -176,6 +172,7 @@ function HistoryDetail() {
     setQuickReview(history.review?.quickReview ?? "");
     setNote(history.review?.note ?? "");
     setError("");
+    setEditingExerciseId(exerciseId);
     setEditing(true);
   }
 
@@ -202,16 +199,20 @@ function HistoryDetail() {
             sessionId: history.id,
             expectedRevision: history.revision,
             sets: changedSets,
-            readiness: {
-              bodyWeightKg: numberOrNull(bodyWeight),
-              sleep: numberOrNull(sleep),
-              sleepHours: numberOrNull(sleepHours),
-              fatigue: numberOrNull(fatigue),
-            },
-            review: {
-              quickReview: quickReview.trim() || null,
-              note: note.trim() || null,
-            },
+            ...(editingExerciseId === null
+              ? {
+                  readiness: {
+                    bodyWeightKg: numberOrNull(bodyWeight),
+                    sleep: numberOrNull(sleep),
+                    sleepHours: numberOrNull(sleepHours),
+                    fatigue: numberOrNull(fatigue),
+                  },
+                  review: {
+                    quickReview: quickReview.trim() || null,
+                    note: note.trim() || null,
+                  },
+                }
+              : {}),
           },
         }),
       );
@@ -274,7 +275,7 @@ function HistoryDetail() {
           </h1>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          {editing ? (
+          {editing && editingExerciseId === null ? (
             <>
               <Button onPress={() => void save()} isDisabled={saving}>
                 保存
@@ -287,6 +288,8 @@ function HistoryDetail() {
                 キャンセル
               </Button>
             </>
+          ) : editing ? (
+            <p className="text-sm text-[var(--muted)]">種目の記録を編集中</p>
           ) : (
             <>
               <p className="text-sm text-[var(--muted)]">
@@ -294,7 +297,7 @@ function HistoryDetail() {
                 {formatDuration(detail.startedAt, detail.endedAt)}
               </p>
               {detail.status !== "cancelled" ? (
-                <Button variant="secondary" onPress={beginEdit}>
+                <Button variant="secondary" onPress={() => beginEdit()}>
                   編集
                 </Button>
               ) : null}
@@ -302,6 +305,12 @@ function HistoryDetail() {
           )}
         </div>
       </header>
+
+      {error ? (
+        <p className="text-sm text-[var(--danger)]" role="alert">
+          {error}
+        </p>
+      ) : null}
 
       {detail.tombstone ? (
         <aside className="rounded-xl border border-[var(--warning)] p-4 text-sm">
@@ -312,7 +321,7 @@ function HistoryDetail() {
 
       {editing ? (
         <p className="rounded-lg border border-[var(--accent)] p-3 text-sm">
-          変更は未開始の推薦に反映されます。開始済みセッションの処方snapshotは変わりません。
+          重量、回数、RPE、実施状態を修正できます。変更は次回の重量や回数の提案に反映されます。
         </p>
       ) : null}
 
@@ -362,7 +371,7 @@ function HistoryDetail() {
       <div className="grid gap-4 sm:grid-cols-2">
         <section className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5">
           <h2 className="font-medium">コンディション</h2>
-          {editing ? (
+          {editing && editingExerciseId === null ? (
             <div className="mt-3 grid gap-3 text-sm">
               <div className="grid gap-1">
                 体重（kg）
@@ -438,7 +447,7 @@ function HistoryDetail() {
         </section>
         <section className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5">
           <h2 className="font-medium">レビュー</h2>
-          {editing ? (
+          {editing && editingExerciseId === null ? (
             <div className="mt-3 grid gap-3 text-sm">
               <label className="grid gap-1">
                 クイックレビュー
@@ -488,9 +497,32 @@ function HistoryDetail() {
                   {exercise.exercise.name}
                 </h2>
               </div>
-              <span className="text-sm text-[var(--muted)]">
-                {exercise.status}
-              </span>
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="text-sm text-[var(--muted)]">
+                  {recordStatusLabels[exercise.status] ?? exercise.status}
+                </span>
+                {editing && editingExerciseId === exercise.id ? (
+                  <>
+                    <Button onPress={() => void save()} isDisabled={saving}>
+                      記録を保存
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      onPress={() => setEditing(false)}
+                      isDisabled={saving}
+                    >
+                      キャンセル
+                    </Button>
+                  </>
+                ) : !editing && detail.status !== "cancelled" ? (
+                  <Button
+                    variant="secondary"
+                    onPress={() => beginEdit(exercise.id)}
+                  >
+                    記録を編集
+                  </Button>
+                ) : null}
+              </div>
             </header>
             <p className="mt-3 text-sm text-[var(--muted)]">
               処方 {exercise.recommendation.weightGrams / 1000}kg ×{" "}
@@ -514,12 +546,14 @@ function HistoryDetail() {
               </div>
             ) : null}
             <div className="mt-4 overflow-x-auto">
-              {editing ? (
-                <table className="w-full min-w-[680px] text-left text-sm">
+              {editing &&
+              (editingExerciseId === null ||
+                editingExerciseId === exercise.id) ? (
+                <table className="block w-full text-left text-sm md:table">
                   <caption className="sr-only">
                     {exercise.exercise.name}のセット編集
                   </caption>
-                  <thead className="text-[var(--muted)]">
+                  <thead className="hidden text-[var(--muted)] md:table-header-group">
                     <tr>
                       <th className="px-2 py-2 font-normal">種別</th>
                       <th className="px-2 py-2 font-normal">重量</th>
@@ -529,7 +563,7 @@ function HistoryDetail() {
                       <th className="px-2 py-2 font-normal">理由</th>
                     </tr>
                   </thead>
-                  <tbody>
+                  <tbody className="grid gap-3 md:table-row-group">
                     {exercise.sets.map((set) => {
                       const draft = sets.find((item) => item.setId === set.id);
                       if (!draft) return null;
@@ -542,13 +576,13 @@ function HistoryDetail() {
                       return (
                         <tr
                           key={set.id}
-                          className="border-t border-[var(--border)] align-top"
+                          className="grid grid-cols-2 gap-2 border-t border-[var(--border)] py-3 align-top md:table-row md:py-0"
                         >
-                          <td className="px-2 py-2">
+                          <td className="col-span-2 px-2 py-2">
                             {setKindLabels[set.kind] ?? set.kind}{" "}
                             {set.orderIndex + 1}
                           </td>
-                          <td className="px-2 py-2">
+                          <td className={editCellClass} data-label="重量（kg）">
                             <NumberWheel
                               label="重量"
                               value={String(draft.weightKg ?? "")}
@@ -562,7 +596,7 @@ function HistoryDetail() {
                               }
                             />
                           </td>
-                          <td className="px-2 py-2">
+                          <td className={editCellClass} data-label="REP">
                             {unilateral ? (
                               <div className="grid gap-1">
                                 <NumberWheel
@@ -599,7 +633,7 @@ function HistoryDetail() {
                               />
                             )}
                           </td>
-                          <td className="px-2 py-2">
+                          <td className={editCellClass} data-label="RPE">
                             {set.kind === "work" ? (
                               <NumberWheel
                                 label="RPE"
@@ -613,8 +647,9 @@ function HistoryDetail() {
                               "－"
                             )}
                           </td>
-                          <td className="px-2 py-2">
+                          <td className={editCellClass} data-label="状態">
                             <select
+                              aria-label="セットの状態"
                               className={smallInputClass}
                               value={draft.status}
                               onChange={(event) => {
@@ -635,15 +670,19 @@ function HistoryDetail() {
                             >
                               {statuses.map((status) => (
                                 <option key={status} value={status}>
-                                  {status}
+                                  {recordStatusLabels[status] ?? status}
                                 </option>
                               ))}
                             </select>
                           </td>
-                          <td className="px-2 py-2">
+                          <td
+                            className={editCellClass}
+                            data-label="スキップ理由"
+                          >
                             {draft.status === "skipped" ? (
                               <div className="grid gap-1">
                                 <select
+                                  aria-label="スキップ理由"
                                   className={smallInputClass}
                                   value={draft.skipReason ?? ""}
                                   onChange={(event) => {
@@ -663,6 +702,7 @@ function HistoryDetail() {
                                   ))}
                                 </select>
                                 <input
+                                  aria-label="スキップのメモ"
                                   className={smallInputClass}
                                   value={draft.skipNote ?? ""}
                                   onChange={(event) =>
@@ -699,7 +739,7 @@ function HistoryDetail() {
                       const unilateral =
                         exercise.exercise.weightMode === "unilateral";
                       const actual = unilateral
-                        ? `左${valueOrMissing(set.leftRep)} / 右${valueOrMissing(set.rightRep)}REP`
+                        ? `${valueOrMissing(set.actualWeightGrams === null ? null : set.actualWeightGrams / 1000)}kg × 左${valueOrMissing(set.leftRep)} / 右${valueOrMissing(set.rightRep)}REP`
                         : `${valueOrMissing(set.actualWeightGrams === null ? null : set.actualWeightGrams / 1000)}kg × ${valueOrMissing(set.actualRep)}REP`;
                       return (
                         <tr
@@ -715,7 +755,7 @@ function HistoryDetail() {
                             {valueOrMissing(set.rpe)}
                           </td>
                           <td className="px-2 py-2">
-                            {set.status}
+                            {recordStatusLabels[set.status] ?? set.status}
                             {set.provenance?.legacyAssumedEqual
                               ? "（左右同値補完）"
                               : ""}
@@ -758,25 +798,21 @@ function HistoryDetail() {
             <Button
               variant="secondary"
               onPress={() => void changeStatus("cancel")}
-              isDisabled={saving || !cancelReason.trim()}
+              isDisabled={saving || editing || !cancelReason.trim()}
             >
               セッションを取消
             </Button>
           </div>
         )}
       </section>
-
-      {error ? (
-        <p className="text-sm text-[var(--danger)]" role="alert">
-          {error}
-        </p>
-      ) : null}
     </section>
   );
 }
 
 const inputClass =
   "min-h-11 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3";
+const editCellClass =
+  "px-2 py-2 before:mb-1 before:block before:text-[var(--muted)] before:content-[attr(data-label)] md:before:hidden";
 const smallInputClass =
   "min-h-10 w-24 rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-2";
 
@@ -785,13 +821,7 @@ function HistoryBackLink() {
     <Link
       className="text-sm text-[var(--muted)]"
       to="/history"
-      search={{
-        from: undefined,
-        to: undefined,
-        cycleId: undefined,
-        exerciseId: undefined,
-        includeCancelled: false,
-      }}
+      search={Route.useSearch()}
     >
       ← 履歴へ戻る
     </Link>

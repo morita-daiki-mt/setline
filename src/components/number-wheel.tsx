@@ -70,18 +70,30 @@ function WheelList({
     if (listRef.current) listRef.current.scrollTop = index * rowHeight;
   }, [value, index]);
 
+  // A hidden wheel has no scroll range until its panel becomes visible.
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const observer = new ResizeObserver(() => {
+      const selected = list.querySelector<HTMLElement>(
+        '[aria-selected="true"]',
+      );
+      if (list.clientHeight && selected) {
+        list.scrollTop =
+          selected.offsetTop - (list.clientHeight - rowHeight) / 2;
+      }
+    });
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, []);
+
   return (
     <div
       className={`number-wheel-frame ${compact ? "number-wheel-compact" : ""}`}
     >
       <div className="number-wheel-selection" aria-hidden="true" />
       <div
-        ref={(node) => {
-          if (node && listRef.current !== node) {
-            listRef.current = node;
-            node.scrollTop = index * rowHeight;
-          }
-        }}
+        ref={listRef}
         role="listbox"
         aria-label={label}
         aria-activedescendant={`${id}-${index}`}
@@ -214,9 +226,10 @@ export function NumberWheel({
               role="dialog"
               aria-modal="true"
               aria-label={`${label}を選択`}
-              className="relative w-full max-w-sm rounded-t-3xl bg-[var(--surface-2)] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:rounded-3xl"
+              className="relative max-h-dvh w-full max-w-sm overflow-y-auto overscroll-contain rounded-t-3xl bg-[var(--surface-2)] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:rounded-3xl"
               onKeyDown={(event) => {
                 if (event.key === "Escape") {
+                  event.preventDefault();
                   close();
                   return;
                 }
@@ -280,7 +293,7 @@ export function NumberWheel({
               ) : null}
             </div>
           </div>,
-          document.body,
+          triggerRef.current?.closest("dialog") ?? document.body,
         )}
     </>
   );
