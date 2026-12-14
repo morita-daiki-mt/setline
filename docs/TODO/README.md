@@ -9,13 +9,13 @@ TODOは作業状況を素早く確認する文書なので、説明文向けの 
 
 ## Active
 
-
 - [M6: 端末間の後勝ち保存](M6_LAST_WRITE_WINS_TODO.md)
 
 - [M5: 推薦エンジン](M5_RECOMMENDATION_ENGINE_TODO.md)
 - [M4: セッションのオンライン版](M4_ONLINE_WORKOUT_SESSIONS_TODO.md)
 
 ## Completed
+- [M9 公開用ファイルの整理](M9_PUBLIC_FILES_TODO.md)
 - [M2: D1と認証](M2_AUTHENTICATION_TODO.md)
 - [M3: 種目、プログラム、サイクル](M3_PROGRAMS_AND_CYCLES_TODO.md)
 - [M6: オフラインPWA](M6_OFFLINE_PWA_TODO.md)

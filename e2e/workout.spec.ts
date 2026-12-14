@@ -6,6 +6,7 @@ import {
   type Route,
   test,
 } from "@playwright/test";
+import { databaseId } from "../scripts/d1-id";
 import { useWorkoutFixture } from "./support/auth";
 
 async function selectNumber(page: Page, label: string, value: string) {
@@ -28,7 +29,7 @@ test("skips a whole Day offline and proposes the next week after syncing", async
       "cf",
       "d1",
       "raw",
-      "00000000-0000-4000-8000-000000000001",
+      databaseId,
       "--local",
       "--persist-to",
       "/tmp/setline-e2e",
@@ -90,7 +91,7 @@ test("keeps the selected Day valid after skipping out of order", async ({
       "cf",
       "d1",
       "raw",
-      "00000000-0000-4000-8000-000000000001",
+      databaseId,
       "--local",
       "--persist-to",
       "/tmp/setline-e2e",
@@ -237,7 +238,7 @@ test("runs online workout state transitions", async ({
       "cf",
       "d1",
       "raw",
-      "00000000-0000-4000-8000-000000000001",
+      databaseId,
       "--local",
       "--persist-to",
       "/tmp/setline-e2e",
@@ -363,7 +364,7 @@ test("opens a history day and edits only the selected exercise", async ({
       "cf",
       "d1",
       "raw",
-      "00000000-0000-4000-8000-000000000001",
+      databaseId,
       "--local",
       "--persist-to",
       "/tmp/setline-e2e",
@@ -562,7 +563,7 @@ test("shows recorded exercises and multiple body-part lines", async ({
       "cf",
       "d1",
       "raw",
-      "00000000-0000-4000-8000-000000000001",
+      databaseId,
       "--local",
       "--persist-to",
       "/tmp/setline-e2e",
@@ -655,7 +656,7 @@ test("keeps delayed history pages out of a new filter and renders missing readin
       "cf",
       "d1",
       "raw",
-      "00000000-0000-4000-8000-000000000001",
+      databaseId,
       "--local",
       "--persist-to",
       "/tmp/setline-e2e",
@@ -885,7 +886,7 @@ test("sets up a DAY menu on SP", async ({ context, page }, testInfo) => {
       "cf",
       "d1",
       "raw",
-      "00000000-0000-4000-8000-000000000001",
+      databaseId,
       "--local",
       "--persist-to",
       "/tmp/setline-e2e",
@@ -942,7 +943,7 @@ test("shows the DAY menu after a completed cycle", async ({
       "cf",
       "d1",
       "raw",
-      "00000000-0000-4000-8000-000000000001",
+      databaseId,
       "--local",
       "--persist-to",
       "/tmp/setline-e2e",
@@ -1013,7 +1014,7 @@ test("starts with DAY defaults and edits DAY 2 on a blank account", async ({
       "cf",
       "d1",
       "raw",
-      "00000000-0000-4000-8000-000000000001",
+      databaseId,
       "--local",
       "--persist-to",
       "/tmp/setline-e2e",
@@ -1038,9 +1039,7 @@ test("starts with DAY defaults and edits DAY 2 on a blank account", async ({
   });
   const menu = page.locator(".sp-cycle-menu");
   await expect(menu.getByRole("button", { name: /を削除$/ })).toHaveCount(5);
-  await menu
-    .getByRole("button", { name: "バードドッグを削除" })
-    .click();
+  await menu.getByRole("button", { name: "バードドッグを削除" }).click();
   await expect(menu.getByRole("button", { name: /を削除$/ })).toHaveCount(4);
   await menu.getByRole("button", { name: "＋ 種目を追加" }).click();
   const addExercise = page.getByRole("dialog", { name: "種目を追加" });
@@ -1096,7 +1095,7 @@ test("removes and restores a DAY menu exercise on SP", async ({
       "cf",
       "d1",
       "raw",
-      "00000000-0000-4000-8000-000000000001",
+      databaseId,
       "--local",
       "--persist-to",
       "/tmp/setline-e2e",
@@ -1164,7 +1163,7 @@ test("edits REP and RPE during SP rest", async ({
       "cf",
       "d1",
       "raw",
-      "00000000-0000-4000-8000-000000000001",
+      databaseId,
       "--local",
       "--persist-to",
       "/tmp/setline-e2e",

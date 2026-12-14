@@ -6,7 +6,19 @@ import { defineConfig } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
 
 export default defineConfig({
-  server: { port: 3000 },
+  server: {
+    port: 3000,
+    fs: {
+      deny: [
+        ".env",
+        ".env.*",
+        "*.{crt,pem}",
+        "**/.git/**",
+        "**/docs/private/**",
+        "**/.dev.vars*",
+      ],
+    },
+  },
   resolve: { tsconfigPaths: true },
   plugins: [
     cloudflare({

@@ -21,8 +21,8 @@
     "test:e2e": "playwright test",
     "cf-typegen": "cf workers types",
     "db:generate": "drizzle-kit generate",
-    "db:migrate:local": "cf d1 migrations apply 00000000-0000-4000-8000-000000000001 --dir drizzle --local",
-    "db:migrate:remote": "cf d1 migrations apply 00000000-0000-4000-8000-000000000001 --dir drizzle",
+    "db:migrate:local": "cf d1 migrations apply \"$(node scripts/d1-id.ts)\" --dir drizzle --local",
+    "db:migrate:remote": "test -s docs/private/d1-id && cf d1 migrations apply \"$(node scripts/d1-id.ts)\" --dir drizzle",
     "import:xlsx": "node --experimental-strip-types scripts/import-xlsx.ts",
     "deploy": "pnpm build && cf deploy --prebuilt"
   },

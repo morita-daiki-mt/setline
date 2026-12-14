@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { BrowserContext, TestInfo } from "@playwright/test";
+import { databaseId } from "../../scripts/d1-id";
 
 const token = "e2e-session-token";
 
@@ -26,7 +27,7 @@ function seedWorkoutFixture() {
       "d1",
       "migrations",
       "apply",
-      "00000000-0000-4000-8000-000000000001",
+      databaseId,
       "--dir",
       "drizzle",
       "--local",
@@ -42,7 +43,7 @@ function seedWorkoutFixture() {
       "cf",
       "d1",
       "raw",
-      "00000000-0000-4000-8000-000000000001",
+      databaseId,
       "--local",
       "--persist-to",
       "/tmp/setline-e2e",
@@ -58,7 +59,7 @@ function seedWorkoutFixture() {
       "cf",
       "d1",
       "raw",
-      "00000000-0000-4000-8000-000000000001",
+      databaseId,
       "--local",
       "--persist-to",
       "/tmp/setline-e2e",

@@ -1,4 +1,5 @@
 import { bindings, defineConfig } from "cf/config";
+import { databaseId } from "./scripts/d1-id.ts";
 
 export default defineConfig({
   worker: {
@@ -15,7 +16,7 @@ export default defineConfig({
     env: {
       DB: bindings.d1({
         name: "setline",
-        id: "00000000-0000-4000-8000-000000000001",
+        id: databaseId,
       }),
       ASSETS: bindings.assets(),
       SENTRY_DSN: bindings.text(""),

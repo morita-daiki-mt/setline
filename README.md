@@ -42,6 +42,8 @@ M2のD1と認証はlocal実装、remote migration、Cloudflare deploy、GitHub O
 
 TanStack StartのServer Functionsをアプリケーション境界として利用します。MVPではHono、oRPC、モノレポ、専用APIサーバーを追加しません。
 
+初回のデータベース設定は[ローカル設定と公開用サンプル](docs/GUIDES/M9_PUBLIC_FILES.md)を参照してください。
+
 ## Deployment policy
 
 - GitHubリポジトリはPrivateで運用する
