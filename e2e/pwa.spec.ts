@@ -300,16 +300,7 @@ test("restores and completes the SP workout offline", async ({
   await expect(
     page.getByRole("heading", { name: "今から行う種目" }),
   ).toBeVisible();
-  for (let index = 0; index < 3; index += 1) {
-    await page.getByRole("button", { name: "この種目を始める" }).click();
-    await page.getByRole("button", { name: "START", exact: true }).click();
-    await page
-      .getByRole("button", { name: /タップしてウォームアップ完了/ })
-      .dispatchEvent("click");
-    await expect(
-      page.getByRole("heading", { name: "今から行う種目" }),
-    ).toBeVisible();
-  }
+  await expect(page.getByText(/ワークセット 1 \/ 1/)).toBeVisible();
   await page.reload({ waitUntil: "domcontentloaded" });
   await expect(
     page.getByRole("heading", { name: "今から行う種目" }),

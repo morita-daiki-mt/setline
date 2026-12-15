@@ -59,3 +59,15 @@ cycleフィルター時のREP PR基準、サイクルoverlay、PRとREPの補足
 - `pnpm lint`
 - `pnpm build`
 - `PLAYWRIGHT_USE_PREVIEW=1 PLAYWRIGHT_PORT=3010 pnpm test:e2e`（PCとモバイル、14件）
+
+## 履歴の読み取りやすさ
+
+- [x] スマホで日付と種目を確認し、実施数、時間、体重を同じ順に比較できるようにする。
+- [x] PCの実施数とスキップ数を別の列に揃える。保存内容は変更しない。
+- [x] 履歴の詳細への移動、編集、絞り込みを検証する。
+
+[実装ガイド](../GUIDES/M7_HISTORY_AND_ANALYTICS.md)
+
+## 詳細のコンディション
+
+- [x] 体重、睡眠、疲労を横に並べ、スマホで実績までのスクロールを減らす。旧記録と編集操作を維持する。

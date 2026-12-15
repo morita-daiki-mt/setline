@@ -10,5 +10,8 @@ allowBuilds:
 # Remove these overrides when upstream dependencies require patched releases.
 overrides:
   "esbuild@<0.25.0": 0.25.12
-  "sharp@<0.35.4": 0.35.4
-  "undici@>=7.28.0 <7.29.1": 7.29.1
+  "sharp@<0.35.5": 0.35.5
+  "undici@>=7.26.0 <7.30.4": 7.30.4
+  "source-map-js@<1.2.2": 1.2.2
+  "ws@>=8.0.0 <8.23.0": 8.23.0
+  "workbox-build>glob": 14.0.6

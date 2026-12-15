@@ -368,8 +368,8 @@ function HistoryDetail() {
         </section>
       ) : null}
 
-      <div className="grid gap-4 sm:grid-cols-2">
-        <section className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5">
+      <div className="grid gap-5 border-t border-[var(--border)] pt-4 lg:grid-cols-2">
+        <section className="min-w-0 [overflow-wrap:anywhere]">
           <h2 className="font-medium">コンディション</h2>
           {editing && editingExerciseId === null ? (
             <div className="mt-3 grid gap-3 text-sm">
@@ -416,8 +416,8 @@ function HistoryDetail() {
               </div>
             </div>
           ) : (
-            <dl className="mt-3 grid gap-2 text-sm text-[var(--muted)]">
-              <div className="flex justify-between gap-3">
+            <dl className="mt-2 grid grid-cols-3 gap-2 text-sm [&_dt]:text-[var(--muted)] [&_dd]:mt-1 [&_dd]:font-medium">
+              <div>
                 <dt>体重</dt>
                 <dd>
                   {valueOrMissing(
@@ -428,7 +428,7 @@ function HistoryDetail() {
                   )}
                 </dd>
               </div>
-              <div className="flex justify-between gap-3">
+              <div>
                 <dt>睡眠</dt>
                 <dd>
                   {detail.readiness?.sleepHours != null
@@ -438,14 +438,14 @@ function HistoryDetail() {
                       : "未入力"}
                 </dd>
               </div>
-              <div className="flex justify-between gap-3">
+              <div>
                 <dt>疲労</dt>
                 <dd>{valueOrMissing(detail.readiness?.fatigue)}</dd>
               </div>
             </dl>
           )}
         </section>
-        <section className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5">
+        <section className="min-w-0 [overflow-wrap:anywhere]">
           <h2 className="font-medium">レビュー</h2>
           {editing && editingExerciseId === null ? (
             <div className="mt-3 grid gap-3 text-sm">
@@ -486,7 +486,7 @@ function HistoryDetail() {
         {detail.exercises.map((exercise) => (
           <article
             key={exercise.id}
-            className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5"
+            className="min-w-0 border-t border-[var(--border)] py-4 [overflow-wrap:anywhere]"
           >
             <header className="flex flex-wrap items-start justify-between gap-3">
               <div>
@@ -750,7 +750,7 @@ function HistoryDetail() {
                             {setKindLabels[set.kind] ?? set.kind}{" "}
                             {set.orderIndex + 1}
                           </td>
-                          <td className="px-2 py-2">{actual}</td>
+                          <td className="px-2 py-2 font-semibold">{actual}</td>
                           <td className="px-2 py-2">
                             {valueOrMissing(set.rpe)}
                           </td>
@@ -814,12 +814,12 @@ const inputClass =
 const editCellClass =
   "px-2 py-2 before:mb-1 before:block before:text-[var(--muted)] before:content-[attr(data-label)] md:before:hidden";
 const smallInputClass =
-  "min-h-10 w-24 rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-2";
+  "min-h-11 w-24 rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-2";
 
 function HistoryBackLink() {
   return (
     <Link
-      className="text-sm text-[var(--muted)]"
+      className="inline-flex min-h-11 items-center text-sm text-[var(--muted)] hover:underline"
       to="/history"
       search={Route.useSearch()}
     >

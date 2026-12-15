@@ -175,6 +175,12 @@ test("keeps workout controls keyboard reachable at 320px", async ({
     page.getByRole("listitem").getByText("E2Eプレス", { exact: true }),
   ).toBeVisible();
   const start = page.getByRole("button", { name: /START/ });
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+  await expect(start).toBeInViewport({ ratio: 1 });
   await start.focus();
   await expect(start).toBeFocused();
   await page.keyboard.press("Enter");
@@ -266,17 +272,7 @@ test("runs online workout state transitions", async ({
   ).toBeVisible();
   await page.getByRole("button", { name: "記録を戻す" }).click();
   await rpeButton.first().click();
-  const warmupButtons = page
-    .locator("fieldset")
-    .filter({ hasText: "ウォームアップ" })
-    .getByRole("button", {
-      name: /ウォームアップ段階 \d+ 重量 .*kg .*REPで完了/,
-    });
-  for (let index = 3; index > 0; index -= 1) {
-    await expect(warmupButtons).toHaveCount(index);
-    await warmupButtons.first().click();
-    await expect(warmupButtons).toHaveCount(index - 1);
-  }
+  await expect(page.getByText(/ウォームアップ/)).toHaveCount(0);
   await page.getByRole("button", { name: "一時中断" }).click();
   await expect(
     page.getByText("一時中断中です。再開するとセットを記録できます。"),
@@ -402,6 +398,23 @@ test("opens a history day and edits only the selected exercise", async ({
   );
 
   await page.goto("/history");
+  if (testInfo.project.name === "mobile") {
+    const viewport = page.viewportSize();
+    await page.setViewportSize({ width: 320, height: 844 });
+    const card = page.locator('a[href^="/history/"]:visible');
+    await expect(card).toContainText("2セット");
+    await expect(card).toContainText("60分");
+    await expect(card).toContainText("70kg");
+    await expect(card).not.toContainText("スキップ0");
+    expect(
+      await card.evaluate((node) => node.scrollWidth <= node.clientWidth),
+    ).toBe(true);
+    if (viewport) await page.setViewportSize(viewport);
+  } else {
+    await expect(
+      page.getByRole("columnheader", { name: "スキップ" }),
+    ).toBeVisible();
+  }
   // PCでは日時リンク以外のセル、SPでは日程カードをクリックする。
   await page
     .getByText("Week 1 / Day E2E", { exact: true })
@@ -547,6 +560,12 @@ test("edits a history record and opens progress", async ({
   ).toBeVisible();
   await expect(page.getByLabel("種目")).toHaveValue("e2e-exercise");
   await expect(page.getByText("重量とREP", { exact: true })).toBeVisible();
+  await expect(page.getByRole("img", { name: "重量とREP。1件" })).toHaveCount(
+    0,
+  );
+  await expect(
+    page.getByRole("slider", { name: "重量とREPの記録を選択" }),
+  ).toHaveCount(0);
 });
 
 test("shows recorded exercises and multiple body-part lines", async ({
@@ -615,17 +634,21 @@ test("shows recorded exercises and multiple body-part lines", async ({
   );
   await expect(page.getByRole("heading", { name: "E2Eプレス" })).toHaveCount(0);
   await expect(page.getByLabel("種目").locator("option")).toHaveCount(3);
-  await page
-    .getByRole("heading", { name: "ベンチプレス" })
-    .locator("..")
-    .click();
+  const bench = page.getByRole("link", { name: /ベンチプレス/ });
+  await expect(bench.locator("strong")).toHaveText("22kg × 5REP");
+  await expect(bench).toContainText("20kg × 5REP");
+  await expect(bench).toContainText("推定1RMの変化");
+  await bench.click();
   await expect(page).toHaveURL(/exerciseId=progress-bench/);
   await expect(
     page.getByRole("heading", { name: "ベンチプレスの推移" }),
   ).toBeVisible();
   const slider = page.getByRole("slider", { name: "重量とREPの記録を選択" });
+  const weightChart = slider.locator("..");
+  await expect(weightChart).toContainText("2 / 2件");
   await expect(slider).toHaveValue("1");
   await slider.press("ArrowLeft");
+  await expect(weightChart).toContainText("1 / 2件");
   await expect(slider).toHaveAttribute("aria-valuetext", /20.00kg/);
   await expect(
     page.getByRole("link", { name: "記録を開く" }).first(),
@@ -765,48 +788,28 @@ test("runs the SP workout flow through completion", async ({
   await expect(
     page.getByRole("heading", { name: "今から行う種目" }),
   ).toBeVisible();
-  for (let index = 0; index < 10; index += 1) {
-    await page.getByRole("button", { name: "この種目を始める" }).click();
-    const startSet = page.getByRole("button", { name: "START", exact: true });
-    await expect(startSet).toBeVisible();
-    expect(
-      await page.evaluate(() =>
-        Object.keys(sessionStorage).some((key) =>
-          key.startsWith("setline-set-start-"),
-        ),
+  await expect(page.getByText(/ワークセット 1 \/ 1/)).toBeVisible();
+  await page.getByRole("button", { name: "この種目を始める" }).click();
+  const startSet = page.getByRole("button", { name: "START", exact: true });
+  await expect(startSet).toBeVisible();
+  expect(
+    await page.evaluate(() =>
+      Object.keys(sessionStorage).some((key) =>
+        key.startsWith("setline-set-start-"),
       ),
-    ).toBe(false);
-    await startSet.click();
-    await expect(
-      page.getByRole("button", { name: /セット経過/ }),
-    ).toBeVisible();
-    if (index === 0) {
-      await expect(
-        page.getByRole("button", { name: /セット経過 00:0[1-9]/ }),
-      ).toBeVisible();
-    }
-    const warmup = page.getByRole("button", {
-      name: /タップしてウォームアップ完了/,
-    });
-    if (!(await warmup.count())) break;
-    await warmup.dispatchEvent("click");
-    await expect(
-      page.getByRole("heading", { name: "今から行う種目" }),
-    ).toBeVisible();
-    if (index === 0) {
-      await page.waitForLoadState("networkidle");
-      await page.reload();
-      await page.waitForLoadState("networkidle");
-      await expect(
-        page.getByRole("heading", { name: "今から行う種目" }),
-      ).toBeVisible();
-    }
-  }
+    ),
+  ).toBe(false);
+  await startSet.click();
+  await expect(page.getByRole("button", { name: /セット経過/ })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /セット経過 00:0[1-9]/ }),
+  ).toBeVisible();
   await expect(
     page.getByRole("button", { name: /タップして種目完了/ }),
   ).toBeVisible();
   await page.getByText("重量・REP・RPEを調整").click();
   const weightList = page.getByRole("listbox", { name: "重量" });
+  await expect(weightList).toBeInViewport({ ratio: 1 });
   const originalWeight = await weightList
     .getByRole("option", { selected: true })
     .textContent();
@@ -1178,24 +1181,11 @@ test("edits REP and RPE during SP rest", async ({
   await page.goto("/");
   await page.waitForLoadState("networkidle");
   await page.getByRole("button", { name: /START/ }).click();
-  for (let index = 0; index < 10; index += 1) {
-    await page.getByRole("button", { name: "この種目を始める" }).click();
-    await expect(page.getByRole("button", { name: /セット経過/ })).toHaveCount(
-      0,
-    );
-    await page.getByRole("button", { name: "START", exact: true }).click();
-    await expect(
-      page.getByRole("button", { name: /セット経過/ }),
-    ).toBeVisible();
-    const warmup = page.getByRole("button", {
-      name: /タップしてウォームアップ完了/,
-    });
-    if (!(await warmup.count())) break;
-    await warmup.dispatchEvent("click");
-    await expect(
-      page.getByRole("heading", { name: "今から行う種目" }),
-    ).toBeVisible();
-  }
+  await expect(page.getByText(/ワークセット 1 \/ 2/)).toBeVisible();
+  await page.getByRole("button", { name: "この種目を始める" }).click();
+  await expect(page.getByRole("button", { name: /セット経過/ })).toHaveCount(0);
+  await page.getByRole("button", { name: "START", exact: true }).click();
+  await expect(page.getByRole("button", { name: /セット経過/ })).toBeVisible();
   await expect(
     page.getByRole("button", { name: /タップしてREST/ }),
   ).toBeVisible();

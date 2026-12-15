@@ -20,8 +20,8 @@ DELETE FROM user WHERE id = 'e2e-owner';
 INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt)
 VALUES ('e2e-owner', 'E2E Owner', 'e2e@example.test', 1, 0, 0);
 INSERT INTO account
-  (id, accountId, providerId, issuer, userId, createdAt, updatedAt)
-VALUES ('e2e-account', '12345678', 'github', 'github', 'e2e-owner', 0, 0);
+  (id, accountId, providerId, userId, createdAt, updatedAt)
+VALUES ('e2e-account', '12345678', 'github', 'e2e-owner', 0, 0);
 INSERT INTO session
   (id, expiresAt, token, createdAt, updatedAt, userId)
 VALUES ('e2e-session', 4102444800000, 'e2e-session-token', 0, 0, 'e2e-owner');

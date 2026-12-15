@@ -1,4 +1,5 @@
 import { Button } from "@heroui/react";
+import { IconChevronRight } from "@tabler/icons-react";
 import {
   createFileRoute,
   Link,
@@ -110,9 +111,8 @@ function Chart({
   const span = max - min || 1;
   const coords = points.map((point, index) => ({
     x:
-      points.length === 1
-        ? width / 2
-        : padding + (index / (points.length - 1)) * (width - padding * 2),
+      padding +
+      (index / Math.max(1, points.length - 1)) * (width - padding * 2),
     y:
       max === min
         ? height / 2
@@ -121,8 +121,15 @@ function Chart({
           ((point.value - min) / span) * (height - padding * 2),
   }));
   return (
-    <section className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5">
-      <h2 className="font-medium">{title}</h2>
+    <section className="min-w-0 border-t border-[var(--border)] py-4">
+      <div className="flex items-baseline justify-between gap-2">
+        <h2 className="font-medium">{title}</h2>
+        {current && (
+          <span className="text-xs text-[var(--muted)]">
+            {index + 1} / {points.length}件
+          </span>
+        )}
+      </div>
       {!current ? (
         <p className="mt-3 text-sm text-[var(--muted)]">
           表示できる記録がありません。
@@ -134,9 +141,9 @@ function Chart({
               <span className="block text-[var(--muted)]">
                 {formatDate(current.startedAt)}
               </span>
-              <strong className="block text-2xl">
+              <strong className="block text-3xl font-semibold tracking-tight">
                 {Number(current.value.toFixed(2))}
-                {valueLabel}
+                <span className="ml-1 text-base font-medium">{valueLabel}</span>
               </strong>
               {current.label}
             </output>
@@ -148,41 +155,53 @@ function Chart({
               記録を開く
             </Link>
           </div>
-          <svg
-            className="mt-3 h-auto w-full overflow-visible"
-            viewBox={`0 0 ${width} ${height}`}
-            role="img"
-            aria-label={`${title}。${points.length}件`}
-          >
-            <polyline
-              fill="none"
-              stroke="var(--accent)"
-              strokeWidth="3"
-              points={coords.map((point) => `${point.x},${point.y}`).join(" ")}
-            />
-            {coords.map((point, i) => (
-              <circle
-                key={`${point.x}-${point.y}`}
-                cx={point.x}
-                cy={point.y}
-                r={i === index ? 8 : 4}
-                fill={i === index ? "var(--accent)" : "var(--foreground)"}
-              />
-            ))}
-          </svg>
           {points.length > 1 && (
-            <input
-              type="range"
-              aria-label={`${title}の記録を選択`}
-              aria-valuetext={`${formatDate(current.startedAt)} ${current.value.toFixed(2)}${valueLabel} ${current.label}`}
-              min={0}
-              max={points.length - 1}
-              value={index}
-              onChange={(event) =>
-                setOffset(points.length - 1 - event.target.valueAsNumber)
-              }
-              className="block min-h-11 w-full"
-            />
+            <>
+              <svg
+                className="mt-3 h-auto w-full overflow-visible"
+                viewBox={`0 0 ${width} ${height}`}
+                role="img"
+                aria-label={`${title}。${points.length}件`}
+              >
+                <line
+                  x1={coords[index].x}
+                  x2={coords[index].x}
+                  y1={0}
+                  y2={height}
+                  stroke="var(--muted)"
+                  strokeDasharray="5 5"
+                />
+                <polyline
+                  fill="none"
+                  stroke="var(--muted)"
+                  strokeWidth="3"
+                  points={coords
+                    .map((point) => `${point.x},${point.y}`)
+                    .join(" ")}
+                />
+                {coords.map((point, i) => (
+                  <circle
+                    key={`${point.x}-${point.y}`}
+                    cx={point.x}
+                    cy={point.y}
+                    r={i === index ? 10 : 4}
+                    fill={i === index ? "var(--accent)" : "var(--foreground)"}
+                  />
+                ))}
+              </svg>
+              <input
+                type="range"
+                aria-label={`${title}の記録を選択`}
+                aria-valuetext={`${formatDate(current.startedAt)} ${current.value.toFixed(2)}${valueLabel} ${current.label}`}
+                min={0}
+                max={points.length - 1}
+                value={index}
+                onChange={(event) =>
+                  setOffset(points.length - 1 - event.target.valueAsNumber)
+                }
+                className="block min-h-11 w-full accent-[var(--accent)]"
+              />
+            </>
           )}
           <details>
             <summary className="py-3 text-sm text-[var(--muted)]">
@@ -304,7 +323,7 @@ function BodyPartChart({
       ) : (
         <>
           <svg
-            className="mt-4 max-h-60 w-full"
+            className="mx-auto mt-4 w-full max-w-[40rem]"
             viewBox={`0 0 ${width} ${height}`}
             role="img"
             aria-label={`部位別の成長。 ${series.map(({ part }) => part).join("、")}の${series.length}本の線`}
@@ -320,7 +339,7 @@ function BodyPartChart({
             <text x={0} y={y(100) + 4} fill="var(--muted)" fontSize="20">
               100
             </text>
-            {series.map(({ part, points }) => (
+            {series.map(({ part, points }, index) => (
               <g
                 key={part}
                 opacity={focusPart && focusPart !== part ? 0.12 : 1}
@@ -328,6 +347,7 @@ function BodyPartChart({
                 <polyline
                   fill="none"
                   stroke={partColors[part]}
+                  strokeDasharray={index % 2 ? "12 8" : undefined}
                   strokeWidth="3"
                   points={points
                     .map((point) => `${x(point.date)},${y(point.value)}`)
@@ -349,13 +369,13 @@ function BodyPartChart({
               </g>
             ))}
           </svg>
-          <div className="flex justify-between text-xs text-[var(--muted)]">
+          <div className="mx-auto flex max-w-[40rem] justify-between text-xs text-[var(--muted)]">
             <span>{dates[0]}</span>
             <span>{dates.at(-1)}</span>
           </div>
 
           <div className="mt-3 flex flex-wrap gap-3 text-sm">
-            {series.map(({ part, points }) => (
+            {series.map(({ part, points }, index) => (
               <button
                 type="button"
                 key={part}
@@ -364,8 +384,11 @@ function BodyPartChart({
                 onClick={() => setFocusPart(focusPart === part ? null : part)}
               >
                 <span
-                  className="h-2.5 w-2.5 rounded-full"
-                  style={{ backgroundColor: partColors[part] }}
+                  className="w-5 border-t-2"
+                  style={{
+                    borderColor: partColors[part],
+                    borderTopStyle: index % 2 ? "dashed" : "solid",
+                  }}
                 />
                 {part} {points.at(-1)?.value.toFixed(1)}
               </button>
@@ -786,7 +809,7 @@ function ProgressPage() {
               この期間の記録はありません。
             </p>
           ) : (
-            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            <div className="divide-y divide-[var(--border)] border-y border-[var(--border)]">
               {recordedExercises.map((exercise) => {
                 const points = pointsByExercise.get(exercise.id) ?? [];
                 const first = points[0];
@@ -806,26 +829,41 @@ function ProgressPage() {
                       exerciseId: exercise.id,
                       cycleIds: search.cycleIds,
                     }}
-                    className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-4 hover:border-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+                    className="grid grid-cols-2 items-center gap-x-3 gap-y-2 py-4 [overflow-wrap:anywhere] hover:bg-[var(--surface-1)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] lg:grid-cols-[2fr_1.5fr_1.5fr_1fr] lg:px-3"
                   >
-                    <h3 className="font-semibold">{exercise.name}</h3>
+                    <h3 className="col-span-2 flex items-center justify-between gap-2 font-semibold lg:col-span-1">
+                      {exercise.name}
+                      <IconChevronRight
+                        aria-hidden="true"
+                        size={18}
+                        stroke={1.75}
+                        className="shrink-0 text-[var(--muted)]"
+                      />
+                    </h3>
                     {first && latest ? (
                       <>
+                        <p className="text-sm text-[var(--muted)] only-of-type:col-span-2 lg:only-of-type:col-span-1">
+                          {points.length === 1 ? "初回・直近" : "直近"}{" "}
+                          {formatDate(latest.startedAt)}
+                          <strong className="block text-lg font-semibold text-[var(--foreground)]">
+                            {performanceLabel(latest)}
+                          </strong>
+                        </p>
                         {points.length > 1 && (
-                          <p className="mt-3 text-sm text-[var(--muted)]">
-                            初回 {formatDate(first.startedAt)}：
-                            {performanceLabel(first)}
+                          <p className="text-sm text-[var(--muted)]">
+                            初回 {formatDate(first.startedAt)}
+                            <span className="block text-base leading-7">
+                              {performanceLabel(first)}
+                            </span>
                           </p>
                         )}
-                        <p className="mt-2 font-medium">
-                          {points.length === 1 ? "初回・直近" : "直近"}{" "}
-                          {formatDate(latest.startedAt)}：
-                          {performanceLabel(latest)}
-                        </p>
                         {change !== null ? (
-                          <p className="mt-2 text-sm text-[var(--accent)]">
-                            推定1RM {change >= 0 ? "+" : ""}
-                            {change.toFixed(1)}kg
+                          <p className="col-span-2 flex items-baseline gap-2 text-sm text-[var(--muted)] lg:col-span-1 lg:block lg:text-right">
+                            推定1RMの変化
+                            <span className="block text-base font-medium text-[var(--foreground)]">
+                              {change > 0 ? "+" : ""}
+                              {change.toFixed(1)}kg
+                            </span>
                           </p>
                         ) : null}
                       </>

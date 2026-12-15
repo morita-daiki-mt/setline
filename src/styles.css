@@ -153,13 +153,17 @@ body {
     align-items: center;
     justify-content: center;
     flex-direction: column;
-    margin: clamp(1rem, 3dvh, 2rem) auto;
+    margin: 1rem auto;
     border: 5px solid var(--accent);
     border-radius: 50%;
     color: var(--foreground);
     font-size: clamp(2.7rem, min(14vw, 7dvh), 4rem);
     font-weight: 700;
     font-variant-numeric: tabular-nums;
+  }
+
+  .sp-workout-screen > .sp-timer-ring {
+    margin-block: clamp(1rem, 3dvh, 2rem);
   }
 
   .sp-timer-start {
@@ -188,7 +192,6 @@ body {
 
   .sp-rest-ring {
     width: min(68vw, max(13rem, 28dvh), 16rem);
-    margin-block: 1rem;
     position: relative;
     isolation: isolate;
     border: 0;

@@ -269,46 +269,55 @@ function HistoryIndex() {
         </p>
       ) : null}
 
-      <ul className="grid gap-3 md:hidden">
+      <ul className="grid min-w-0 gap-3 lg:hidden">
         {items.map((item) => (
           <li
             key={item.id}
-            className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)]"
+            className="min-w-0 rounded-xl bg-[var(--surface-1)]"
           >
             <Link
-              className="block rounded-xl p-5 hover:bg-[var(--surface-2)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+              className="block rounded-xl p-4 [overflow-wrap:anywhere] hover:bg-[var(--surface-2)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
               to="/history/$sessionId"
               params={{ sessionId: item.id }}
               search={search}
             >
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-sm text-[var(--muted)]">
-                    {formatDate(item.startedAt)}
-                  </p>
-                  <h2 className="mt-1 text-lg font-medium">
-                    Week {item.week} / {item.dayName}
-                  </h2>
-                </div>
-                <span className="shrink-0 text-sm">
-                  {statusLabels[item.status]}
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-[var(--muted)]">
+                <time dateTime={new Date(item.startedAt).toISOString()}>
+                  {formatDate(item.startedAt)}
+                </time>
+                <span>{statusLabels[item.status]}</span>
               </div>
+              <h2 className="mt-2 text-lg font-semibold">
+                Week {item.week} / {item.dayName}
+              </h2>
               {item.exerciseNames && (
-                <p className="mt-2 line-clamp-2 text-sm">
+                <p className="mt-1 line-clamp-2 text-sm text-[var(--muted)]">
                   {item.exerciseNames}
                 </p>
               )}
-              <p className="mt-3 text-sm text-[var(--muted)]">
-                {formatDuration(item.startedAt, item.endedAt)} / 実施
-                {item.completedSetCount}セット / スキップ{item.skipCount}セット
-              </p>
-              <p className="mt-1 text-sm text-[var(--muted)]">
-                体重：
-                {item.bodyWeightGrams === null
-                  ? "未入力"
-                  : `${item.bodyWeightGrams / 1000}kg`}
-              </p>
+              <dl className="mt-3 grid grid-cols-3 gap-2 border-t border-[var(--border)] pt-3 text-sm [&_dt]:text-xs [&_dt]:text-[var(--muted)] [&_dd]:mt-1 [&_dd]:font-medium">
+                <div>
+                  <dt>実施</dt>
+                  <dd>{item.completedSetCount}セット</dd>
+                </div>
+                <div>
+                  <dt>所要時間</dt>
+                  <dd>{formatDuration(item.startedAt, item.endedAt)}</dd>
+                </div>
+                <div>
+                  <dt>体重</dt>
+                  <dd>
+                    {item.bodyWeightGrams === null
+                      ? "未入力"
+                      : `${item.bodyWeightGrams / 1000}kg`}
+                  </dd>
+                </div>
+              </dl>
+              {item.skipCount > 0 && (
+                <p className="mt-2 text-sm text-[var(--muted)]">
+                  スキップ{item.skipCount}セット
+                </p>
+              )}
               {item.noteExcerpt ? (
                 <p className="mt-2 line-clamp-2 text-sm">{item.noteExcerpt}</p>
               ) : null}
@@ -317,7 +326,7 @@ function HistoryIndex() {
         ))}
       </ul>
 
-      <div className="hidden overflow-x-auto md:block">
+      <div className="hidden overflow-x-auto lg:block">
         <table className="w-full border-collapse text-left text-sm">
           <caption className="sr-only">トレーニング履歴</caption>
           <thead>
@@ -325,9 +334,18 @@ function HistoryIndex() {
               <th className="px-3 py-3 font-normal">日時</th>
               <th className="px-3 py-3 font-normal">Week / Day</th>
               <th className="px-3 py-3 font-normal">状態</th>
-              <th className="px-3 py-3 font-normal">セット</th>
-              <th className="px-3 py-3 font-normal">体重</th>
-              <th className="px-3 py-3 font-normal">所要時間</th>
+              <th className="px-3 py-3 text-right whitespace-nowrap font-normal">
+                実施セット
+              </th>
+              <th className="px-3 py-3 text-right whitespace-nowrap font-normal">
+                スキップ
+              </th>
+              <th className="px-3 py-3 text-right whitespace-nowrap font-normal">
+                体重
+              </th>
+              <th className="px-3 py-3 text-right whitespace-nowrap font-normal">
+                所要時間
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -357,15 +375,18 @@ function HistoryIndex() {
                   )}
                 </td>
                 <td className="px-3 py-3">{statusLabels[item.status]}</td>
-                <td className="px-3 py-3">
-                  {item.completedSetCount} / スキップ {item.skipCount}
+                <td className="px-3 py-3 text-right whitespace-nowrap font-medium">
+                  {item.completedSetCount}
                 </td>
-                <td className="px-3 py-3">
+                <td className="px-3 py-3 text-right whitespace-nowrap">
+                  {item.skipCount}
+                </td>
+                <td className="px-3 py-3 text-right whitespace-nowrap">
                   {item.bodyWeightGrams === null
                     ? "未入力"
                     : `${item.bodyWeightGrams / 1000}kg`}
                 </td>
-                <td className="px-3 py-3">
+                <td className="px-3 py-3 text-right whitespace-nowrap">
                   {formatDuration(item.startedAt, item.endedAt)}
                 </td>
               </tr>

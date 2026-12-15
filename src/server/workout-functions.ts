@@ -725,8 +725,7 @@ export async function startWorkoutForOwner(
   const sessionId = data.sessionId ?? crypto.randomUUID();
   const operationId = sync?.operationId ?? crypto.randomUUID();
   const sessionExercises = [];
-  const sets = [];
-  let setIdIndex = 0;
+  const plannedSets = [];
   for (const [selectionIndex, selection] of selections.entries()) {
     if (
       selection.targetWeek === null ||
@@ -790,8 +789,7 @@ export async function startWorkoutForOwner(
       recommendationSnapshot: JSON.stringify(recommendationSnapshot),
     });
     recommendation.warmup.forEach((warmup, orderIndex) => {
-      sets.push({
-        id: data.setIds?.[setIdIndex] ?? crypto.randomUUID(),
+      plannedSets.push({
         sessionExerciseId,
         kind: "warmup" as const,
         orderIndex,
@@ -800,11 +798,9 @@ export async function startWorkoutForOwner(
         targetRpe: null,
         restSeconds: 0,
       });
-      setIdIndex += 1;
     });
     for (let orderIndex = 0; orderIndex < slot.setCount; orderIndex += 1) {
-      sets.push({
-        id: data.setIds?.[setIdIndex] ?? crypto.randomUUID(),
+      plannedSets.push({
         sessionExerciseId,
         kind: "work" as const,
         orderIndex,
@@ -813,9 +809,13 @@ export async function startWorkoutForOwner(
         targetRpe: slot.setTargetRpes?.[orderIndex] ?? slot.targetRpe,
         restSeconds: snapshot.slot.restMaxSeconds,
       });
-      setIdIndex += 1;
     }
   }
+  // Older offline starts include warmup IDs interleaved with the work set IDs.
+  const sets =
+    data.setIds?.length === plannedSets.length
+      ? plannedSets
+      : plannedSets.filter((set) => set.kind === "work");
   if (
     (data.sessionExerciseIds &&
       (data.sessionExerciseIds.length !== sessionExercises.length ||
@@ -933,7 +933,14 @@ export async function startWorkoutForOwner(
                 json_extract(value, '$.restSeconds')
          FROM json_each(?)`,
       )
-      .bind(JSON.stringify(sets)),
+      .bind(
+        JSON.stringify(
+          sets.map((set, index) => ({
+            ...set,
+            id: data.setIds?.[index] ?? crypto.randomUUID(),
+          })),
+        ),
+      ),
   );
   if (sync) {
     statements.push(

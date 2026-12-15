@@ -310,29 +310,6 @@ async function buildOfflineStartTemplate(
         : calculatedRecommendation;
     const sessionExerciseId = crypto.randomUUID();
     const sets: OfflineStartTemplate["exercises"][number]["sets"] = [];
-    recommendation.warmup.forEach((warmup, orderIndex) => {
-      sets.push({
-        id: crypto.randomUUID(),
-        sessionExerciseId,
-        kind: "warmup",
-        orderIndex,
-        status: "pending",
-        recommendedWeightGrams: warmup.weightGrams,
-        recommendedRep: warmup.rep,
-        actualWeightGrams: null,
-        actualRep: null,
-        leftRep: null,
-        rightRep: null,
-        targetRpe: null,
-        rpe: null,
-        restSeconds: 0,
-        restEndsAt: null,
-        completedAt: null,
-        skipReason: null,
-        skipNote: null,
-        provenance: null,
-      });
-    });
     for (let orderIndex = 0; orderIndex < slot.setCount; orderIndex += 1) {
       sets.push({
         id: crypto.randomUUID(),

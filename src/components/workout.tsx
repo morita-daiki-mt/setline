@@ -392,9 +392,9 @@ function WorkoutStart({
           <small>{saving ? "保存中" : "トレーニングを始める"}</small>
         </button>
         {readinessLoaded ? (
-          <div className="grid grid-cols-3 gap-2 border-t border-[var(--border)] pt-5">
+          <div className="grid grid-cols-3 gap-2 pt-5">
             <div className="grid gap-1 text-center text-xs">
-              体重 (kg)
+              体重
               <NumberWheel
                 inline
                 label="体重"
@@ -405,7 +405,7 @@ function WorkoutStart({
               />
             </div>
             <div className="grid gap-1 text-center text-xs">
-              睡眠 (h)
+              睡眠時間
               <NumberWheel
                 inline
                 label="睡眠時間"
@@ -598,7 +598,7 @@ function RecentSession({
       {showMobileSummary ? (
         <section className="mb-6 flex flex-col items-center text-center md:hidden">
           <h1 className="mt-12 text-3xl font-semibold">お疲れ様でした</h1>
-          <span className="mt-8 grid size-20 place-items-center rounded-full border-4 border-[#78e8fa] text-4xl text-[#78e8fa]">
+          <span className="mt-8 grid size-20 place-items-center rounded-full border-4 border-[var(--success)] text-4xl text-[var(--success)]">
             ✓
           </span>
           <p className="mt-8 text-xl">
@@ -725,13 +725,16 @@ function WorkoutSession({
                     {exercise.exercise.name}
                   </h2>
                 </div>
-                <span className="rounded-full bg-[var(--surface-2)] px-3 py-1 text-xs">
+                <span className="py-1 text-sm text-[var(--muted)]">
                   {recordStatusLabels[exercise.status] ?? exercise.status}
                 </span>
               </div>
               <p className="mt-3 text-sm text-[var(--muted)]">
-                推薦 {exercise.recommendation.weightGrams / 1000}kg ×{" "}
-                {exercise.recommendation.rep}REP
+                推薦{" "}
+                <strong className="text-xl font-semibold text-[var(--foreground)]">
+                  {exercise.recommendation.weightGrams / 1000}kg ×{" "}
+                  {exercise.recommendation.rep}REP
+                </strong>
                 {exercise.recommendation.targetRpe
                   ? ` / 目標RPE ${exercise.recommendation.targetRpe}`
                   : ""}
@@ -1100,31 +1103,31 @@ function MobileWorkoutSession({
   }
   return (
     <div className="sp-workout-screen">
-      <header className="text-center">
+      <header className="text-center [overflow-wrap:anywhere]">
         <h1 className="text-2xl font-semibold">{selected.exercise.name}</h1>
-        <p className="mt-2">
-          {pending.kind === "warmup" ? "ウォームアップ" : "ワークセット"}{" "}
-          {pending.orderIndex + 1} /{" "}
-          {selected.sets.filter((set) => set.kind === pending.kind).length}
+        <div className="flex min-h-11 flex-wrap items-center justify-center gap-x-4 text-sm">
+          <p>
+            {pending.kind === "warmup" ? "ウォームアップ" : "ワークセット"}{" "}
+            {pending.orderIndex + 1} /{" "}
+            {selected.sets.filter((set) => set.kind === pending.kind).length}
+          </p>
+          {startedAt === null ? (
+            <button
+              type="button"
+              className="min-h-11 text-[var(--muted)] underline underline-offset-4"
+              onClick={() => setPreparingSetId(null)}
+            >
+              種目選択に戻る
+            </button>
+          ) : (
+            <span className="text-[var(--accent)]">計測中</span>
+          )}
+        </div>
+        <p className="text-sm text-[var(--muted)]">
+          推奨 {(pending.recommendedWeightGrams ?? 0) / 1000} kg ×{" "}
+          {pending.recommendedRep ?? 0} REP
         </p>
       </header>
-      <p className="mt-2 text-center text-sm text-[var(--muted)]">
-        推奨 {(pending.recommendedWeightGrams ?? 0) / 1000} kg ×{" "}
-        {pending.recommendedRep ?? 0} REP
-      </p>
-      {startedAt === null ? (
-        <button
-          type="button"
-          className="mx-auto min-h-11 text-sm text-[var(--muted)]"
-          onClick={() => setPreparingSetId(null)}
-        >
-          種目選択に戻る
-        </button>
-      ) : (
-        <p className="grid min-h-11 place-items-center text-sm text-[var(--accent)]">
-          計測中
-        </p>
-      )}
       <SetEditor
         key={pending.id}
         workout={workout}
@@ -1376,10 +1379,10 @@ function SetEditor({
     );
     const fields = (
       <div
-        className={`mt-4 grid gap-2 ${work && !unilateral ? "grid-cols-3" : "grid-cols-2"}`}
+        className={`mt-3 grid gap-2 text-center ${work && !unilateral ? "grid-cols-3" : "grid-cols-2"}`}
       >
         <div className="grid gap-1">
-          重量 kg
+          重量
           <NumberWheel
             inline={weightStep >= 0.25}
             label="重量"
@@ -1565,7 +1568,7 @@ function SetEditor({
 
   return (
     <fieldset
-      className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-4"
+      className="min-w-0 border-t border-[var(--border)] py-3"
       disabled={disabled || busy}
     >
       <legend className="px-1 text-sm font-medium">

@@ -39,6 +39,7 @@ const migrations = [
   "0010_spotty_the_hand",
   "0011_mute_black_crow",
   "0012_daily_mysterio",
+  "0013_account_provider_key",
 ];
 
 function selectionSnapshot({
@@ -626,19 +627,6 @@ describe("online workout session core", () => {
       skipNote: "フォームを確認",
     });
 
-    workout = (await getWorkoutDashboardForOwner(DB, "owner-a")).activeSession;
-    for (const warmup of workout?.exercises.flatMap((exercise) =>
-      exercise.sets.filter(
-        (set) => set.kind === "warmup" && set.status === "pending",
-      ),
-    ) ?? []) {
-      await recordSetForOwner(DB, "owner-a", {
-        sessionId: started.sessionId,
-        setId: warmup.id,
-        action: "complete",
-      });
-    }
-
     await updateWorkoutForOwner(DB, "owner-a", {
       sessionId: started.sessionId,
       action: "pause",
@@ -785,7 +773,7 @@ describe("online workout session core", () => {
     ).toEqual({ restEndsAt: null });
   });
 
-  it("snapshots M5 recommendations and excludes warmups from history", async () => {
+  it("keeps recommended warmups out of new workout sets", async () => {
     const value = fixture();
     currentDb = value.db;
     const { db, DB } = value;
@@ -846,9 +834,10 @@ describe("online workout session core", () => {
     });
     expect(recommendation.warmup).toHaveLength(3);
     workout = (await getWorkoutDashboardForOwner(DB, "owner-a")).activeSession;
-    expect(
-      workout?.exercises[0]?.sets.filter((set) => set.kind === "warmup"),
-    ).toHaveLength(3);
+    expect(workout?.exercises[0]?.sets.map((set) => set.kind)).toEqual([
+      "work",
+      "work",
+    ]);
   });
 
   it("ignores a cancelled partial session when recommending from prior work", async () => {
@@ -1146,6 +1135,8 @@ describe("online workout session core", () => {
     currentDb = value.db;
     const { db, DB } = value;
     const started = await startWorkoutForOwner(DB, "owner-a", {
+      // Legacy offline start with three press warmups and one row warmup.
+      setIds: Array.from({ length: 7 }, () => crypto.randomUUID()),
       dayId: "day-1",
       readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
     });
@@ -1227,6 +1218,8 @@ describe("online workout session core", () => {
     currentDb = value.db;
     const { db, DB } = value;
     const started = await startWorkoutForOwner(DB, "owner-a", {
+      // Legacy offline start with three press warmups and one row warmup.
+      setIds: Array.from({ length: 7 }, () => crypto.randomUUID()),
       dayId: "day-1",
       readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
     });
@@ -1316,7 +1309,7 @@ describe("online workout session core", () => {
     ).toEqual({ status: "completed" });
   });
 
-  it("starts a 50-set slot with warmups within the D1 Free query limit", async () => {
+  it("starts a 50-set slot within the D1 Free query limit", async () => {
     let queryCount = 0;
     const value = fixture(() => {
       queryCount += 1;
@@ -1350,7 +1343,7 @@ describe("online workout session core", () => {
            WHERE se.sessionId = ?`,
         )
         .get(started.sessionId),
-    ).toEqual({ count: 55 });
+    ).toEqual({ count: 51 });
     expect(queryCount).toBeLessThanOrEqual(10);
   });
 
@@ -1404,7 +1397,7 @@ describe("online workout session core", () => {
       expect(cancellation).toEqual({ count: 1 });
     } else {
       expect(session.status).toBe("partially-completed");
-      expect(changedSets).toEqual({ count: 7 });
+      expect(changedSets).toEqual({ count: 3 });
       expect(review).toEqual({ count: 1 });
       expect(cancellation).toEqual({ count: 0 });
     }
@@ -1483,21 +1476,6 @@ describe("online workout session core", () => {
       action: "complete",
       rpe: 8,
     });
-    const pendingWarmups =
-      (
-        await getWorkoutDashboardForOwner(value.DB, "owner-a")
-      ).activeSession?.exercises.flatMap((exercise) =>
-        exercise.sets.filter(
-          (set) => set.kind === "warmup" && set.status === "pending",
-        ),
-      ) ?? [];
-    for (const warmup of pendingWarmups) {
-      await recordSetForOwner(value.DB, "owner-a", {
-        sessionId: started.sessionId,
-        setId: warmup.id,
-        action: "complete",
-      });
-    }
     queryCount = 0;
     failAt = 5;
     await expect(
@@ -1951,9 +1929,11 @@ describe("online workout session core", () => {
       revision: 0,
       sourceFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
     });
-    expect(bootstrap.startTemplate?.exercises[0]?.sets.length).toBeGreaterThan(
-      0,
-    );
+    expect(
+      bootstrap.startTemplate?.exercises.map((exercise) =>
+        exercise.sets.map((set) => set.kind),
+      ),
+    ).toEqual([["work", "work"], ["work"]]);
     const selected = await getOfflineBootstrapForOwner(
       value.DB,
       "owner-a",
