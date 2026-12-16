@@ -1,6 +1,10 @@
 import { all } from "#/db/queries";
 import { type SelectionSnapshot, slotForWeek } from "#/domain/cycles";
-import { type HistoricalSet, recommendSet } from "#/domain/recommendation";
+import {
+  type HistoricalSet,
+  recommendSet,
+  usesExternalLoad,
+} from "#/domain/recommendation";
 import { jsonFingerprint } from "#/lib/json-fingerprint";
 
 type WorkoutSourceSelection = {
@@ -177,24 +181,29 @@ export async function loadWorkoutSource(
       isPrimary: selectionIndex === 0,
     } as const;
     const calculatedRecommendation = recommendSet(recommendationInput);
-    const target =
-      cycle.currentWeek === 1
-        ? {
-            ...recommendSet({ ...recommendationInput, history: [] }),
-            reasonCode: calculatedRecommendation.reasonCode,
-            params: calculatedRecommendation.params,
-            usedSetIds: calculatedRecommendation.usedSetIds,
-            previous: calculatedRecommendation.previous,
-          }
-        : calculatedRecommendation;
+    const useApprovedTarget =
+      cycle.currentWeek === 1 &&
+      !(
+        selection.weightGrams === 0 &&
+        calculatedRecommendation.weightGrams > 0 &&
+        usesExternalLoad(snapshot.exercise.weightMode)
+      );
+    const target = useApprovedTarget
+      ? {
+          ...recommendSet({ ...recommendationInput, history: [] }),
+          reasonCode: calculatedRecommendation.reasonCode,
+          params: calculatedRecommendation.params,
+          usedSetIds: calculatedRecommendation.usedSetIds,
+          previous: calculatedRecommendation.previous,
+        }
+      : calculatedRecommendation;
     const recommendation = {
       ...target,
-      source:
-        cycle.currentWeek === 1
-          ? "approved-target"
-          : selection.targetWeek === 1 && cycle.currentWeek > 1
-            ? "week-1-carryover"
-            : "m5-recommendation",
+      source: useApprovedTarget
+        ? "approved-target"
+        : selection.targetWeek === 1 && cycle.currentWeek > 1
+          ? "week-1-carryover"
+          : "m5-recommendation",
     };
     const workSets = Array.from({ length: slot.setCount }, (_, orderIndex) => ({
       kind: "work" as const,

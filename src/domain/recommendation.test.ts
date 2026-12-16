@@ -67,6 +67,33 @@ function input(history: Parameters<typeof recommendSet>[0]["history"]) {
 }
 
 describe("deterministic recommendation", () => {
+  it.each([
+    ["external", 20000, 7],
+    ["bodyweight", 0, 6],
+    ["bodyweight-added", 0, 6],
+    ["assistance", 0, 6],
+  ] as const)("handles zero %s targets without qualifying RPE", (weightMode, weightGrams, rep) => {
+    const result = recommendSet({
+      ...input([
+        set("first", "s1", { orderIndex: 0, rep: 7, rpe: 10 }),
+        set("last", "s1", {
+          orderIndex: 1,
+          weightGrams: 15000,
+          rep: 5,
+          rpe: null,
+        }),
+      ]),
+      weightMode,
+      weightGrams: 0,
+      currentRep: 6,
+    });
+    expect(result).toMatchObject({
+      weightGrams,
+      rep,
+      reasonCode: "no-rpe-qualified-set",
+    });
+  });
+
   it("filters owner, slot, status, and non-work sets", () => {
     const comparable = filterComparableSets(
       [

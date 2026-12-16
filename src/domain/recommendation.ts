@@ -475,6 +475,12 @@ function previousFromSet(set: HistoricalSet, weightMode?: WeightMode) {
   } satisfies RecommendationPrevious;
 }
 
+export function usesExternalLoad(mode?: WeightMode) {
+  return (
+    mode === "external" || mode === "barbell-total" || mode === "unilateral"
+  );
+}
+
 export function recommendSet({
   weightGrams,
   repMin,
@@ -587,14 +593,25 @@ export function recommendSet({
   }
 
   if (!best) {
+    const useHistory = weightGrams === 0 && usesExternalLoad(weightMode);
+    const reference = useHistory
+      ? latest.sets.reduce((first, set) =>
+          (set.orderIndex ?? 0) < (first.orderIndex ?? 0) ? set : first,
+        )
+      : latest.sets[0];
+    const previous = previousFromSet(reference, weightMode);
+    const fallback = useHistory
+      ? fixedTarget(
+          roundWeightToIncrement(previous.weightGrams, minIncrementGrams),
+          clampRep(previous.rep, repMin, repMax),
+        )
+      : initialTarget();
     return {
-      ...initialTarget(),
+      ...fallback,
       reasonCode: "no-rpe-qualified-set",
       params: { repMin, repMax },
       usedSetIds: uniqueSetIds(latest.sets),
-      previous: latest.sets[0]
-        ? previousFromSet(latest.sets[0], weightMode)
-        : null,
+      previous,
     } satisfies Recommendation;
   }
 

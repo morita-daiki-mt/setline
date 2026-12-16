@@ -906,7 +906,14 @@ describe("online workout session core", () => {
     });
   });
 
-  it("keeps the approved Week 1 target after a user edits the proposal", async () => {
+  it.each([
+    ["external", 20000, 8, 20000, "approved-target"],
+    ["external", 0, 8, 21000, "m5-recommendation"],
+    ["external", 0, 10, 20000, "m5-recommendation"],
+    ["bodyweight", 0, 8, 0, "approved-target"],
+    ["bodyweight-added", 0, 8, 0, "approved-target"],
+    ["assistance", 0, 8, 0, "approved-target"],
+  ] as const)("plans %s Week 1 with target %i and previous RPE %i", async (mode, target, rpe, weightGrams, source) => {
     const value = fixture();
     currentDb = value.db;
     const { db, DB } = value;
@@ -936,7 +943,9 @@ describe("online workout session core", () => {
         (id, sessionExerciseId, kind, orderIndex, status,
          actualWeightGrams, actualRep, rpe, completedAt)
       VALUES ('previous-set', 'previous-exercise', 'work', 0, 'completed',
-              20000, 8, 8, 1);
+              20000, 8, ${rpe}, 1);
+      UPDATE cycle_slot_selection SET snapshot = json_set(snapshot, '$.exercise.weightMode', '${mode}') WHERE slotId = 'slot-press';
+      UPDATE cycle_target SET weightGrams = ${target}, rep = 6 WHERE slotId = 'slot-press';
       INSERT INTO set_log
         (id, sessionExerciseId, kind, orderIndex, status,
          actualWeightGrams, actualRep, rpe, completedAt)
@@ -963,9 +972,11 @@ describe("online workout session core", () => {
       usedSetIds: string[];
     };
     expect(recommendation).toMatchObject({
-      weightGrams: 20000,
-      reasonCode: "increase-after-top-reps",
-      source: "approved-target",
+      weightGrams,
+      rep: source === "approved-target" ? 6 : rpe === 8 ? 5 : 8,
+      reasonCode:
+        rpe === 8 ? "increase-after-top-reps" : "no-rpe-qualified-set",
+      source,
       usedSetIds: ["previous-set"],
       previous: { setId: "previous-set" },
     });
