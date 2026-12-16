@@ -281,3 +281,12 @@ git diff --check
 すべて成功し、unit testは9 files / 25 tests、E2Eはdesktopとmobileの2 testsが通過した。
 
 schema migrationは変更していないため、追補ではlocal D1へのmigrationを再実行していない。
+
+## 種目候補の読み込み
+
+プログラムの読み込み時に日ごとに全種目枠を検索すると、日数が増えるたびに同じ配列を走査する。
+そこで `src/server/cycle-functions.ts` では `Map.groupBy` を使い、種目枠は日別に、候補は種目枠別にまとめてから画面用のデータを組み立てる。
+
+候補を絞り込む SQL には所有者の照合と表示順の指定を残した。
+取得時に種目の ID と名前を画面と同じ項目名に揃え、分類用の種目枠 ID を除いて返す。
+候補と種目一覧の型は `ExerciseSnapshot` を使う。

@@ -1,4 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
+import { all, first } from "#/db/queries";
 import {
   createSelectionSnapshot,
   createTargetSnapshot,
@@ -13,33 +14,22 @@ import {
   type Recommendation,
   recommendNextCycleTarget,
 } from "#/domain/recommendation";
+import { badRequest, notFound } from "#/server/http-errors";
+import { runtimeDb } from "#/server/runtime-db";
 import { ownerMiddleware } from "./authorization";
 import {
   type ConfirmCycleInput,
-  type CreateProgramInput,
   confirmCycleInputSchema,
   createCycleDraftInputSchema,
   createProgramInputSchema,
   kgToGrams,
   MAX_PROGRAM_OPTIONS,
   MAX_PROGRAM_SLOTS,
-  type ManageExerciseInput,
-  type ManageIntensityRuleInput,
   manageExerciseInputSchema,
   manageIntensityRuleInputSchema,
   type UpdateWeekOneMenuInput,
   updateWeekOneMenuInputSchema,
 } from "./cycle-input";
-
-type ExerciseRow = {
-  id: string;
-  name: string;
-  weightMode: ExerciseSnapshot["weightMode"];
-  unit: "kg";
-  minIncrementGrams: number;
-  note: string | null;
-  referenceUrl: string | null;
-};
 
 type ProgramRow = {
   id: string;
@@ -74,19 +64,6 @@ type SlotRow = {
   ruleInputKind: string | null;
   ruleExcludeFromProgression: number | null;
   ruleDefinition: string | null;
-};
-
-type OptionRow = {
-  id: string;
-  slotId: string;
-  orderIndex: number;
-  exerciseId: string;
-  exerciseName: string;
-  weightMode: ExerciseSnapshot["weightMode"];
-  unit: "kg";
-  minIncrementGrams: number;
-  note: string | null;
-  referenceUrl: string | null;
 };
 
 type PreviousSelectionRow = {
@@ -164,34 +141,6 @@ type CycleDraft = {
   } | null;
 };
 
-async function runtimeDb() {
-  const { getRuntimeEnv } = await import("./runtime-env");
-  return getRuntimeEnv().DB;
-}
-
-function badRequest(message: string): never {
-  throw new Response(message, { status: 400 });
-}
-
-function notFound(message: string): never {
-  throw new Response(message, { status: 404 });
-}
-
-async function all<T>(db: D1Database, query: string, ...params: unknown[]) {
-  const result = await db
-    .prepare(query)
-    .bind(...params)
-    .all<T>();
-  return result.results;
-}
-
-async function first<T>(db: D1Database, query: string, ...params: unknown[]) {
-  return db
-    .prepare(query)
-    .bind(...params)
-    .first<T>();
-}
-
 async function findCycleByMutationId(
   db: D1Database,
   ownerId: string,
@@ -232,26 +181,6 @@ export async function ensureOwnedExercises(
   }
 }
 
-function exerciseSnapshot(row: {
-  id: string;
-  name: string;
-  weightMode: ExerciseSnapshot["weightMode"];
-  unit: "kg";
-  minIncrementGrams: number;
-  note: string | null;
-  referenceUrl: string | null;
-}): ExerciseSnapshot {
-  return {
-    id: row.id,
-    name: row.name,
-    weightMode: row.weightMode,
-    unit: row.unit,
-    minIncrementGrams: row.minIncrementGrams,
-    note: row.note,
-    referenceUrl: row.referenceUrl,
-  };
-}
-
 function slotSnapshot(row: SlotRow): SlotSnapshot {
   return {
     id: row.id,
@@ -274,14 +203,14 @@ function slotSnapshot(row: SlotRow): SlotSnapshot {
 }
 
 async function readExercises(db: D1Database, ownerId: string) {
-  const rows = await all<ExerciseRow>(
+  const rows = await all<ExerciseSnapshot>(
     db,
     `SELECT id, name, weightMode, unit, minIncrementGrams, note, referenceUrl
      FROM exercise WHERE ownerId = ? ORDER BY name COLLATE NOCASE, id`,
     ownerId,
   );
   return rows.map((row) => ({
-    ...exerciseSnapshot(row),
+    ...row,
     minIncrementKg: row.minIncrementGrams / 1000,
   }));
 }
@@ -329,10 +258,9 @@ async function readProgram(
     programId,
     ownerId,
   );
-  const options = await all<OptionRow>(
+  const options = await all<ExerciseSnapshot & { slotId: string }>(
     db,
-    `SELECT so.id, so.slotId, so.orderIndex,
-                e.id AS exerciseId, e.name AS exerciseName,
+    `SELECT so.slotId, e.id, e.name,
                 e.weightMode, e.unit, e.minIncrementGrams,
                 e.note, e.referenceUrl
          FROM slot_option so
@@ -345,56 +273,42 @@ async function readProgram(
     programId,
     ownerId,
   );
-  const optionsBySlot = new Map<string, ExerciseSnapshot[]>();
-  for (const option of options) {
-    const current = optionsBySlot.get(option.slotId) ?? [];
-    current.push(
-      exerciseSnapshot({
-        id: option.exerciseId,
-        name: option.exerciseName,
-        weightMode: option.weightMode,
-        unit: option.unit,
-        minIncrementGrams: option.minIncrementGrams,
-        note: option.note,
-        referenceUrl: option.referenceUrl,
-      }),
-    );
-    optionsBySlot.set(option.slotId, current);
-  }
+  const slotsByDay = Map.groupBy(slots, (slot) => slot.dayId);
+  const optionsBySlot = Map.groupBy(options, (option) => option.slotId);
   return {
     ...program,
     days: days.map((day) => ({
       ...day,
-      slots: slots
-        .filter((slot) => slot.dayId === day.id)
-        .map((slot) => ({
-          ...slotSnapshot(slot),
-          dayId: day.id,
-          dayName: day.name,
-          dayOrderIndex: day.orderIndex,
-          ruleId: slot.ruleId,
-          rule:
-            slot.ruleId &&
-            slot.ruleName &&
-            slot.ruleWeekStart !== null &&
-            slot.ruleWeekEnd !== null &&
-            slot.ruleInputKind &&
-            slot.ruleExcludeFromProgression !== null &&
-            slot.ruleDefinition !== null
-              ? {
-                  id: slot.ruleId,
-                  name: slot.ruleName,
-                  weekStart: slot.ruleWeekStart,
-                  weekEnd: slot.ruleWeekEnd,
-                  inputKind: slot.ruleInputKind,
-                  excludeFromProgression: Boolean(
-                    slot.ruleExcludeFromProgression,
-                  ),
-                  definition: slot.ruleDefinition,
-                }
-              : null,
-          options: optionsBySlot.get(slot.id) ?? [],
-        })),
+      slots: (slotsByDay.get(day.id) ?? []).map((slot) => ({
+        ...slotSnapshot(slot),
+        dayId: day.id,
+        dayName: day.name,
+        dayOrderIndex: day.orderIndex,
+        ruleId: slot.ruleId,
+        rule:
+          slot.ruleId &&
+          slot.ruleName &&
+          slot.ruleWeekStart !== null &&
+          slot.ruleWeekEnd !== null &&
+          slot.ruleInputKind &&
+          slot.ruleExcludeFromProgression !== null &&
+          slot.ruleDefinition !== null
+            ? {
+                id: slot.ruleId,
+                name: slot.ruleName,
+                weekStart: slot.ruleWeekStart,
+                weekEnd: slot.ruleWeekEnd,
+                inputKind: slot.ruleInputKind,
+                excludeFromProgression: Boolean(
+                  slot.ruleExcludeFromProgression,
+                ),
+                definition: slot.ruleDefinition,
+              }
+            : null,
+        options: (optionsBySlot.get(slot.id) ?? []).map(
+          ({ slotId: _, ...exercise }) => exercise,
+        ),
+      })),
     })),
   };
 }
@@ -1421,20 +1335,3 @@ export const updateWeekOneMenu = createServerFn({ method: "POST" })
     const DB = await runtimeDb();
     return updateWeekOneMenuForOwner(DB, context.ownerId, data);
   });
-
-export const cycleInputSchemas = {
-  confirmCycle: confirmCycleInputSchema,
-  createCycleDraft: createCycleDraftInputSchema,
-  createProgram: createProgramInputSchema,
-  manageExercise: manageExerciseInputSchema,
-  manageIntensityRule: manageIntensityRuleInputSchema,
-  updateWeekOneMenu: updateWeekOneMenuInputSchema,
-};
-
-export type {
-  ConfirmCycleInput,
-  CreateProgramInput,
-  ManageExerciseInput,
-  ManageIntensityRuleInput,
-  UpdateWeekOneMenuInput,
-};

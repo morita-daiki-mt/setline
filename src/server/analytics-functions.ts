@@ -1,65 +1,20 @@
 import { createServerFn } from "@tanstack/react-start";
+import { all } from "#/db/queries";
 import type { AnalyticsSet } from "#/domain/analytics";
 import { buildAnalytics } from "#/domain/analytics";
+import { badRequest } from "#/server/http-errors";
+import { runtimeDb } from "#/server/runtime-db";
 import {
   type GetAnalyticsInput,
   getAnalyticsInputSchema,
 } from "./analytics-input";
 import { ownerMiddleware } from "./authorization";
+import { DAY_MS, JST_OFFSET_MS, jstDayStart } from "./date-range";
 
-const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
-const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_RANGE_DAYS = 366;
 const MAX_SET_ROWS = 10_000;
 
-type AnalyticsRow = {
-  id: string;
-  sessionId: string;
-  exerciseId: string;
-  slotId: string;
-  cycleId: string;
-  week: number;
-  dayOrderIndex: number;
-  startedAt: number;
-  status: string;
-  sessionStatus: string;
-  kind: string;
-  orderIndex: number;
-  weightMode: AnalyticsSet["weightMode"];
-  actualWeightGrams: number | null;
-  actualRep: number | null;
-  leftRep: number | null;
-  rightRep: number | null;
-  rpe: number | null;
-  sessionPainStop: number;
-};
-
-async function runtimeDb() {
-  const { getRuntimeEnv } = await import("./runtime-env");
-  return getRuntimeEnv().DB;
-}
-
-async function all<T>(db: D1Database, query: string, ...params: unknown[]) {
-  const result = await db
-    .prepare(query)
-    .bind(...params)
-    .all<T>();
-  return result.results;
-}
-
-function jstDayStart(value: string) {
-  const [year, month, day] = value.split("-").map(Number);
-  const utc = Date.UTC(year, month - 1, day);
-  const date = new Date(utc);
-  if (
-    date.getUTCFullYear() !== year ||
-    date.getUTCMonth() !== month - 1 ||
-    date.getUTCDate() !== day
-  ) {
-    throw new Response("Invalid analytics date", { status: 400 });
-  }
-  return utc - JST_OFFSET_MS;
-}
+type AnalyticsRow = AnalyticsSet & { sessionPainStop: number };
 
 function formatJstDate(timestamp: number) {
   const parts = new Intl.DateTimeFormat("en", {
@@ -77,7 +32,7 @@ function formatJstDate(timestamp: number) {
 }
 
 function shiftDate(value: string, days: number) {
-  const date = new Date(jstDayStart(value) + JST_OFFSET_MS);
+  const date = new Date(jstDayStart(value, "analytics") + JST_OFFSET_MS);
   date.setUTCDate(date.getUTCDate() + days);
   return date.toISOString().slice(0, 10);
 }
@@ -86,8 +41,8 @@ function resolvedRange(data: GetAnalyticsInput) {
   const today = formatJstDate(Date.now());
   const to = data.to ?? today;
   const from = data.from ?? shiftDate(to, -89);
-  const fromMs = jstDayStart(from);
-  const toMs = jstDayStart(to) + DAY_MS;
+  const fromMs = jstDayStart(from, "analytics");
+  const toMs = jstDayStart(to, "analytics") + DAY_MS;
   if (toMs - fromMs > MAX_RANGE_DAYS * DAY_MS) {
     throw new Response("Analytics range must be 366 days or less", {
       status: 400,
@@ -96,9 +51,12 @@ function resolvedRange(data: GetAnalyticsInput) {
   return { from, to, fromMs, toMs };
 }
 
-function cycleClause(cycleIds: readonly string[]) {
+function cycleClause(
+  cycleIds: readonly string[],
+  operator: "IN" | "NOT IN" = "IN",
+) {
   return cycleIds.length
-    ? ` AND ws.cycleId IN (${cycleIds.map(() => "?").join(", ")})`
+    ? ` AND ws.cycleId ${operator} (${cycleIds.map(() => "?").join(", ")})`
     : "";
 }
 
@@ -107,10 +65,6 @@ function mapAnalyticsRow(row: AnalyticsRow): AnalyticsSet {
     ...row,
     sessionPainStop: Boolean(row.sessionPainStop),
   };
-}
-
-function badRequest(message: string): never {
-  throw new Response(message, { status: 400 });
 }
 
 export async function getAnalyticsForOwner(
@@ -150,9 +104,10 @@ export async function getAnalyticsForOwner(
 
   const exerciseCondition = data.exerciseId ? " AND se.exerciseId = ?" : "";
   const cycleCondition = cycleClause(data.cycleIds);
-  const currentRows = await all<AnalyticsRow>(
-    db,
-    `SELECT sl.id, ws.id AS sessionId, se.exerciseId, se.slotId,
+  async function loadSets(filter: string) {
+    const rows = await all<AnalyticsRow>(
+      db,
+      `SELECT sl.id, ws.id AS sessionId, se.exerciseId, se.slotId,
             ws.cycleId, ws.week, pd.orderIndex AS dayOrderIndex, ws.startedAt,
             sl.status, ws.status AS sessionStatus, sl.kind, sl.orderIndex,
             COALESCE(
@@ -175,20 +130,23 @@ export async function getAnalyticsForOwner(
        AND ws.startedAt >= ? AND ws.startedAt < ?
        AND ws.status IN ('completed', 'partially-completed')
        AND sl.kind = 'work' AND sl.status = 'completed'
-       ${exerciseCondition}${cycleCondition}
+       ${exerciseCondition}${filter}
      ORDER BY ws.startedAt, ws.id, sl.orderIndex, sl.id
      LIMIT ?`,
-    ownerId,
-    range.fromMs,
-    range.toMs,
-    ...(data.exerciseId ? [data.exerciseId] : []),
-    ...data.cycleIds,
-    MAX_SET_ROWS + 1,
-  );
-  if (currentRows.length > MAX_SET_ROWS) {
-    badRequest("Too many sets; narrow the analytics range");
+      ownerId,
+      range.fromMs,
+      range.toMs,
+      ...(data.exerciseId ? [data.exerciseId] : []),
+      ...data.cycleIds,
+      MAX_SET_ROWS + 1,
+    );
+    if (rows.length > MAX_SET_ROWS) {
+      badRequest("Too many sets; narrow the analytics range");
+    }
+    return rows.map(mapAnalyticsRow);
   }
-  const currentSets = currentRows.map(mapAnalyticsRow);
+
+  const currentSets = await loadSets(cycleCondition);
 
   let priorSets: AnalyticsSet[] = [];
   if (data.exerciseId) {
@@ -261,46 +219,7 @@ export async function getAnalyticsForOwner(
     });
 
     if (data.cycleIds.length) {
-      const unselectedRows = await all<AnalyticsRow>(
-        db,
-        `SELECT sl.id, ws.id AS sessionId, se.exerciseId, se.slotId,
-                ws.cycleId, ws.week, pd.orderIndex AS dayOrderIndex, ws.startedAt,
-                sl.status, ws.status AS sessionStatus, sl.kind, sl.orderIndex,
-                COALESCE(
-                  json_extract(se.exerciseSnapshot, '$.weightMode'), e.weightMode
-                ) AS weightMode,
-                sl.actualWeightGrams, sl.actualRep, sl.leftRep, sl.rightRep,
-                sl.rpe,
-                CASE WHEN ws.status = 'partially-completed' AND EXISTS (
-                  SELECT 1 FROM set_log pain
-                  JOIN session_exercise stopped ON stopped.id = pain.sessionExerciseId
-                  WHERE stopped.sessionId = ws.id
-                    AND pain.status = 'skipped' AND pain.skipReason = 'pain'
-                ) THEN 1 ELSE 0 END AS sessionPainStop
-         FROM set_log sl
-         JOIN session_exercise se ON se.id = sl.sessionExerciseId
-         JOIN workout_session ws ON ws.id = se.sessionId
-         JOIN program_day pd ON pd.id = ws.dayId
-         JOIN exercise e ON e.id = se.exerciseId
-         WHERE ws.ownerId = ?
-           AND ws.startedAt >= ? AND ws.startedAt < ?
-           AND ws.status IN ('completed', 'partially-completed')
-           AND sl.kind = 'work' AND sl.status = 'completed'
-           AND se.exerciseId = ?
-           AND ws.cycleId NOT IN (${data.cycleIds.map(() => "?").join(", ")})
-         ORDER BY ws.startedAt, ws.id, sl.orderIndex, sl.id
-         LIMIT ?`,
-        ownerId,
-        range.fromMs,
-        range.toMs,
-        data.exerciseId,
-        ...data.cycleIds,
-        MAX_SET_ROWS + 1,
-      );
-      if (unselectedRows.length > MAX_SET_ROWS) {
-        badRequest("Too many sets; narrow the analytics range");
-      }
-      priorSets.push(...unselectedRows.map(mapAnalyticsRow));
+      priorSets.push(...(await loadSets(cycleClause(data.cycleIds, "NOT IN"))));
     }
   }
 

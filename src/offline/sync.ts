@@ -1,13 +1,17 @@
 import { unwrapServerResponse } from "#/lib/server-response";
 import type { OfflineStartTemplate } from "#/server/offline-functions";
 import { syncMutations } from "#/server/offline-functions";
+import type {
+  RecordSetInput,
+  UpdateWorkoutInput,
+} from "#/server/workout-input";
 import {
   type CachedDashboard,
   type CachedWorkout,
   getDeviceIdentity,
   getOfflineDatabase,
   listOfflineConflicts,
-  listOutbox,
+  nextOutboxMutation,
   type OfflineConflict,
   type OfflineMutation,
   queueOfflineMutation,
@@ -45,11 +49,29 @@ export function isBrowserOnline() {
   return typeof navigator !== "undefined" && navigator.onLine;
 }
 
-export async function queueAndFlush(
-  mutation: OfflineMutation,
-  seedSession?: CachedWorkout,
+export async function queueWorkoutChange(
+  session: Pick<CachedWorkout, "id" | "revision">,
+  change:
+    | Omit<RecordSetInput, "sessionId" | "expectedRevision">
+    | Omit<UpdateWorkoutInput, "sessionId" | "expectedRevision">,
 ) {
-  await queueOfflineMutation(mutation, seedSession);
+  const identity = await getDeviceIdentity();
+  if (!identity) throw new Error("Offline storage is unavailable");
+  const isSet = "setId" in change;
+  await queueOfflineMutation({
+    clientMutationId: crypto.randomUUID(),
+    deviceId: identity.id,
+    entityType: isSet ? "set" : "workout",
+    entityId: isSet ? change.setId : session.id,
+    operation: isSet ? "record-set" : "update-workout",
+    baseRevision: session.revision,
+    occurredAt: new Date().toISOString(),
+    payload: { sessionId: session.id, ...change },
+  });
+  await flushAfterQueue();
+}
+
+async function flushAfterQueue() {
   syncError = "";
   notify();
   if (isBrowserOnline()) await flushOutbox();
@@ -115,74 +137,71 @@ export async function startOfflineWorkout(
         });
       },
     );
-    syncError = "";
-    notify();
-    if (isBrowserOnline()) await flushOutbox();
   } else {
-    await queueAndFlush(mutation, session as CachedWorkout);
+    await queueOfflineMutation(mutation, session as CachedWorkout);
   }
+  await flushAfterQueue();
 }
 
 export async function flushOutbox() {
   if (!isBrowserOnline() || flushPromise) return flushPromise ?? undefined;
   flushPromise = (async () => {
-    const identity = await getDeviceIdentity();
-    if (!identity) return;
     try {
+      const identity = await getDeviceIdentity();
+      if (!identity) return;
       syncError = "";
+      // Keep the empty outbox check as the last await before releasing the flush.
+      let hasConflicts = (await listOfflineConflicts()).length > 0;
       while (true) {
-        const mutations = (await listOutbox()).slice(0, 1);
-        if (mutations.length === 0) break;
+        const mutation = await nextOutboxMutation();
+        if (!mutation) break;
         const response = unwrapServerResponse(
           await syncMutations({
             data: {
               deviceId: identity.id,
               deviceName: identity.name,
-              mutations,
+              mutations: [mutation],
             },
           }),
         );
-        let blocked = false;
-        for (const result of response.results) {
-          if (result.status === "applied") {
-            await removeOutboxMutation(result.clientMutationId);
-          } else if (result.status === "conflict") {
-            const conflict: OfflineConflict = {
-              id: result.clientMutationId,
-              clientMutationId: result.clientMutationId,
-              entityId: result.entityId,
-              message:
-                result.message ?? "この操作をサーバーに保存できませんでした",
-              serverSnapshot: result.serverSnapshot ?? null,
-              clientPayload:
-                mutations.find(
-                  (row) => row.clientMutationId === result.clientMutationId,
-                )?.payload ?? null,
-              createdAt: Date.now(),
-            };
-            await saveOfflineConflict(conflict);
-            syncError =
-              "保存できない操作がありました。端末の記録は保持されています。";
-            blocked = true;
-          } else {
-            blocked = true;
-          }
+        const [result] = response.results;
+        if (
+          response.results.length !== 1 ||
+          result?.clientMutationId !== mutation.clientMutationId
+        ) {
+          throw new Error("Unexpected sync response");
         }
-        if (blocked) break;
+        if (result.status === "applied") {
+          await removeOutboxMutation(mutation.clientMutationId);
+          continue;
+        }
+        if (result.status === "conflict") {
+          const conflict: OfflineConflict = {
+            id: result.clientMutationId,
+            clientMutationId: result.clientMutationId,
+            entityId: result.entityId,
+            message:
+              result.message ?? "この操作をサーバーに保存できませんでした",
+            serverSnapshot: result.serverSnapshot ?? null,
+            clientPayload: mutation.payload ?? null,
+            createdAt: Date.now(),
+          };
+          await saveOfflineConflict(conflict);
+          hasConflicts = true;
+        }
+        break;
       }
-      if ((await listOfflineConflicts()).length > 0) {
+      if (hasConflicts) {
         syncError =
           "サーバーに保存できなかった記録があります。保存内容を確認してください。";
       }
     } catch {
       syncError = "同期に失敗しました。通信を確認して再試行してください。";
     } finally {
+      flushPromise = null;
       notify();
     }
-  })().finally(() => {
-    flushPromise = null;
-    notify();
-  });
+  })();
   notify();
   return flushPromise;
 }
@@ -200,8 +219,4 @@ export function startSyncListeners() {
     window.removeEventListener("online", flush);
     document.removeEventListener("visibilitychange", visibility);
   };
-}
-
-export async function hasOfflineStorage() {
-  return getOfflineDatabase() !== null;
 }

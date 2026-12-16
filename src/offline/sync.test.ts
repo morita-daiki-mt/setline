@@ -11,15 +11,18 @@ const state = vi.hoisted(() => ({
   outbox: [] as OfflineMutation[],
   calls: 0,
   loseResponse: true,
+  unexpectedResults: null as
+    | { clientMutationId: string; status: string }[]
+    | null,
   conflicts: [] as OfflineConflict[],
   responseStatus: "applied" as "applied" | "conflict",
   transactions: 0,
 }));
 
 vi.mock("./indexed-db", () => ({
-  getDeviceIdentity: async () => state.identity,
-  listOutbox: async () => state.outbox.slice(),
-  listOfflineConflicts: async () => state.conflicts.slice(),
+  getDeviceIdentity: vi.fn(async () => state.identity),
+  nextOutboxMutation: async () => state.outbox[0] ?? null,
+  listOfflineConflicts: vi.fn(async () => state.conflicts.slice()),
   queueOfflineMutation: async (mutation: OfflineMutation) => {
     state.outbox.push(mutation);
   },
@@ -51,6 +54,11 @@ vi.mock("#/server/offline-functions", () => ({
   syncMutations: async ({ data }: { data: unknown }) => {
     state.calls++;
     const parsed = syncMutationsInputSchema.parse(data);
+    if (state.unexpectedResults) {
+      const results = state.unexpectedResults;
+      state.unexpectedResults = null;
+      return { results };
+    }
     if (state.loseResponse) {
       state.loseResponse = false;
       throw new Error("Response lost");
@@ -69,8 +77,125 @@ beforeEach(() => {
   state.conflicts = [];
   state.calls = 0;
   state.loseResponse = true;
+  state.unexpectedResults = null;
   state.responseStatus = "applied";
   state.transactions = 0;
+});
+
+it("reports device lookup failures and notifies once per sync transition", async () => {
+  const { getDeviceIdentity } = await import("./indexed-db");
+  const { flushOutbox, getSyncError, isSyncing, subscribeSync } = await import(
+    "./sync"
+  );
+  const transitions: boolean[] = [];
+  const unsubscribe = subscribeSync(() => transitions.push(isSyncing()));
+  vi.stubGlobal("navigator", { onLine: true });
+  try {
+    vi.mocked(getDeviceIdentity).mockRejectedValueOnce(
+      new Error("IndexedDB unavailable"),
+    );
+    await flushOutbox();
+    expect(getSyncError()).not.toBe("");
+    expect(state.calls).toBe(0);
+    await flushOutbox();
+    expect(getSyncError()).toBe("");
+    expect(transitions).toEqual([true, false, true, false]);
+  } finally {
+    unsubscribe();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("sends an operation queued while the active sync checks conflicts", async () => {
+  const { listOfflineConflicts } = await import("./indexed-db");
+  const { flushOutbox, queueWorkoutChange } = await import("./sync");
+  let change: Promise<void> | undefined;
+  vi.mocked(listOfflineConflicts).mockImplementationOnce(async () => {
+    change = queueWorkoutChange(
+      { id: "session", revision: 1 },
+      { action: "pause" },
+    );
+    await vi.waitFor(() => expect(state.outbox).toHaveLength(1));
+    return [];
+  });
+  state.loseResponse = false;
+  vi.stubGlobal("navigator", { onLine: true });
+  try {
+    await flushOutbox();
+    await change;
+    expect(state.calls).toBe(1);
+    expect(state.outbox).toHaveLength(0);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([
+  "empty",
+  "mismatched",
+])("keeps the queue intact on an %s response", async (kind) => {
+  vi.stubGlobal("navigator", { onLine: false });
+  try {
+    const { queueWorkoutChange, flushOutbox, getSyncError } = await import(
+      "./sync"
+    );
+    const session = { id: "session", revision: 1 };
+    await queueWorkoutChange(session, { action: "pause" });
+    await queueWorkoutChange(session, { action: "resume" });
+    state.unexpectedResults =
+      kind === "empty"
+        ? []
+        : [
+            {
+              clientMutationId: state.outbox[1].clientMutationId,
+              status: "applied",
+            },
+          ];
+    vi.stubGlobal("navigator", { onLine: true });
+    await flushOutbox();
+    expect(state.calls).toBe(1);
+    expect(state.outbox).toHaveLength(2);
+    expect(getSyncError()).not.toBe("");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("queues set and rest changes against the same session revision", async () => {
+  vi.stubGlobal("navigator", { onLine: false });
+  try {
+    const { queueWorkoutChange } = await import("./sync");
+    const session = { id: "session", revision: 4 };
+    await queueWorkoutChange(session, {
+      setId: "set",
+      action: "complete",
+      rep: 8,
+    });
+    await queueWorkoutChange(session, { action: "end-rest" });
+    expect(state.outbox).toMatchObject([
+      {
+        entityType: "set",
+        entityId: "set",
+        operation: "record-set",
+        baseRevision: 4,
+        payload: {
+          sessionId: "session",
+          setId: "set",
+          action: "complete",
+          rep: 8,
+        },
+      },
+      {
+        entityType: "workout",
+        entityId: "session",
+        operation: "update-workout",
+        baseRevision: 4,
+        payload: { sessionId: "session", action: "end-rest" },
+      },
+    ]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it("queues a whole Day skip together offline and retries without duplicating it", async () => {

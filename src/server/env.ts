@@ -8,5 +8,3 @@ export const serverEnvSchema = z.object({
   GITHUB_ALLOWED_USER_ID: z.string().regex(/^\d+$/),
   SENTRY_DSN: z.url().optional().or(z.literal("")),
 });
-
-export type ServerEnv = z.infer<typeof serverEnvSchema>;

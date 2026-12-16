@@ -2,11 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   type AnalyticsSet,
   bodyWeightPoints,
+  buildAnalytics,
   e1rmKg,
-  e1rmPoints,
   overlaySeriesSegments,
-  repPrPoints,
-  weightRepPoints,
 } from "./analytics";
 
 function set(id: string, options: Partial<AnalyticsSet> = {}): AnalyticsSet {
@@ -41,14 +39,14 @@ describe("analytics", () => {
   });
 
   it("uses the lower side REP and keeps both sides in a point", () => {
-    const points = weightRepPoints([
+    const points = buildAnalytics([
       set("unilateral", {
         weightMode: "unilateral",
         actualRep: null,
         leftRep: 8,
         rightRep: 6,
       }),
-    ]);
+    ]).weightRep;
     expect(points[0]).toMatchObject({
       rep: 6,
       leftRep: 8,
@@ -58,19 +56,19 @@ describe("analytics", () => {
 
   it("keeps one representative record per exercise in the same session", () => {
     expect(
-      weightRepPoints([
+      buildAnalytics([
         set("press", { sessionId: "shared", exerciseId: "press" }),
         set("squat", { sessionId: "shared", exerciseId: "squat" }),
-      ]).map((point) => point.exerciseId),
+      ]).weightRep.map((point) => point.exerciseId),
     ).toEqual(["press", "squat"]);
   });
 
   it("marks only strict same-weight REP improvements as PRs", () => {
-    const points = repPrPoints([
+    const points = buildAnalytics([
       set("first", { startedAt: 1_000, actualRep: 6 }),
       set("same", { startedAt: 2_000, actualRep: 6 }),
       set("better", { startedAt: 3_000, actualRep: 7 }),
-    ]);
+    ]).repPr;
     expect(points.map((point) => [point.isBaseline, point.isPr])).toEqual([
       [true, false],
       [false, false],
@@ -92,11 +90,26 @@ describe("analytics", () => {
       ]),
     ).toMatchObject([{ weightKg: 0 }, { weightKg: 70.5 }]);
     expect(
-      e1rmPoints([
+      buildAnalytics([
         set("cancelled", { sessionStatus: "cancelled" }),
         set("assistance", { weightMode: "assistance" }),
-      ]),
+      ]).e1rm,
     ).toEqual([]);
+  });
+
+  it("filters before selecting representative sets and keeps all valid PR attempts", () => {
+    const sets = [
+      set("later", { startedAt: 2, sessionId: "shared", actualRep: 8 }),
+      set("warmup", { kind: "warmup", actualWeightGrams: 90000 }),
+      set("first", { startedAt: 1, sessionId: "shared", actualRep: 6 }),
+    ];
+    const charts = buildAnalytics(sets);
+    expect(charts.weightRep.map((p) => p.id)).toEqual(["later"]);
+    expect(charts.e1rm.map((p) => p.id)).toEqual(["later"]);
+    expect(charts.sameRpe.map((p) => p.id)).toEqual(["first", "later"]);
+    expect(charts.repPr.map((p) => p.isPr)).toEqual([false, true]);
+    expect(charts.overlay.map((p) => p.id)).toEqual(["later"]);
+    expect(sets[0].id).toBe("later");
   });
 
   it("keeps overlay continuity within each slot", () => {

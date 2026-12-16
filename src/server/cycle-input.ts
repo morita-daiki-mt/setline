@@ -1,14 +1,8 @@
 import { z } from "zod";
 import { weightModes } from "#/domain/cycles";
+import { rpeValues } from "#/domain/workouts";
 
-const rpe = z.union([
-  z.literal(6),
-  z.literal(7),
-  z.literal(8),
-  z.literal(9),
-  z.literal(9.5),
-  z.literal(10),
-]);
+const rpe = z.literal(rpeValues);
 const nullableRpe = rpe.nullable().default(null);
 const weeklySlotTargetsSchema = z
   .object({
@@ -187,14 +181,9 @@ export const updateWeekOneMenuInputSchema = confirmCycleInputSchema
   .pick({ removedSlotIds: true, selections: true })
   .extend({ cycleId: z.string().trim().min(1) });
 
-export type ManageExerciseInput = z.output<typeof manageExerciseInputSchema>;
-export type CreateProgramInput = z.output<typeof createProgramInputSchema>;
 export type ConfirmCycleInput = z.output<typeof confirmCycleInputSchema>;
 export type UpdateWeekOneMenuInput = z.output<
   typeof updateWeekOneMenuInputSchema
->;
-export type ManageIntensityRuleInput = z.output<
-  typeof manageIntensityRuleInputSchema
 >;
 
 export function kgToGrams(value: number) {

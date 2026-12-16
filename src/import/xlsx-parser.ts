@@ -1,5 +1,6 @@
 import type { CellObject, WorkBook, WorkSheet } from "xlsx";
 import XLSX from "xlsx";
+import { rpeValues } from "../domain/workouts.ts";
 import {
   type ImportIssue,
   type NormalizedExercise,
@@ -37,7 +38,7 @@ type DayBlock = {
   dayName: string;
 };
 
-const allowedRpe = new Set([6, 7, 8, 9, 9.5, 10]);
+const allowedRpe = new Set<number>(rpeValues);
 
 function location(sheet: string, range: string): SourceLocation {
   return { sheet, range };
@@ -50,10 +51,6 @@ function addIssue(
   source: SourceLocation,
 ) {
   issues[kind].push({ code, location: source });
-}
-
-function rawValue(cell: CellObject | undefined): CellObject["v"] | null {
-  return cell?.v === undefined || cell.v === null ? null : cell.v;
 }
 
 function isBlankValue(
@@ -74,7 +71,7 @@ function cellAt(
   issues: IssueLists,
 ): CellRead {
   const cell = sheet[address] as CellObject | undefined;
-  const value = rawValue(cell);
+  const value = cell?.v ?? null;
   if (cell?.f && value === null) {
     addIssue(
       issues,
@@ -90,13 +87,13 @@ function cellAt(
   };
 }
 
-function textOf(read: CellRead, _mapping: WorkbookMapping) {
+function textOf(read: CellRead) {
   if (!read.present || read.value === null) return null;
   if (read.value instanceof Date) return read.value.toISOString();
   return String(read.value).trim();
 }
 
-function numberOf(read: CellRead, _mapping: WorkbookMapping): NumberRead {
+function numberOf(read: CellRead): NumberRead {
   if (!read.present || read.value === null) {
     return { ...read, number: null, valid: true };
   }
@@ -111,8 +108,8 @@ function numberOf(read: CellRead, _mapping: WorkbookMapping): NumberRead {
   };
 }
 
-function integerOf(read: CellRead, mapping: WorkbookMapping) {
-  const number = numberOf(read, mapping);
+function integerOf(read: CellRead) {
+  const number = numberOf(read);
   return {
     ...number,
     valid:
@@ -121,14 +118,10 @@ function integerOf(read: CellRead, mapping: WorkbookMapping) {
   };
 }
 
-function excelDate(
-  read: CellRead,
-  date1904: boolean,
-  mapping: WorkbookMapping,
-): string | null {
+function excelDate(read: CellRead, date1904: boolean): string | null {
   if (!read.present || read.value === null) return null;
   if (read.value instanceof Date) return read.value.toISOString().slice(0, 10);
-  const value = numberOf(read, mapping).number;
+  const value = numberOf(read).number;
   if (value === null) return null;
   const parsed = XLSX.SSF.parse_date_code(value, { date1904 });
   if (!parsed || !parsed.y || !parsed.m || !parsed.d) return null;
@@ -152,18 +145,15 @@ function sheetLastRow(sheet: WorkSheet) {
   return range.e.r + 1;
 }
 
-function readTextAt(
+function rowReader(
   sheet: WorkSheet,
   sheetName: string,
-  column: string,
   row: number,
   mapping: WorkbookMapping,
   issues: IssueLists,
 ) {
-  return textOf(
-    cellAt(sheet, cellAddress(column, row), sheetName, mapping, issues),
-    mapping,
-  );
+  return (column: string) =>
+    cellAt(sheet, cellAddress(column, row), sheetName, mapping, issues);
 }
 
 function findDayBlocks(
@@ -177,7 +167,7 @@ function findDayBlocks(
   const lastRow = sheetLastRow(sheet);
   const blocks: DayBlock[] = [];
   for (let row = 1; row <= lastRow; row += 1) {
-    const title = readTextAt(sheet, sheetName, "A", row, mapping, issues);
+    const title = textOf(cellAt(sheet, `A${row}`, sheetName, mapping, issues));
     if (!title) continue;
     const match = pattern.exec(title);
     if (!match) continue;
@@ -218,32 +208,23 @@ function exerciseLookup(
   }
   const lastRow = sheetLastRow(sheet);
   for (let row = mapping.exerciseList.headerRow + 1; row <= lastRow; row += 1) {
-    const slotKey = readTextAt(
+    const read = rowReader(
       sheet,
       mapping.exerciseList.sheet,
-      mapping.exerciseList.columns.slotKey,
       row,
       mapping,
       issues,
     );
-    const dayName = readTextAt(
-      sheet,
-      mapping.exerciseList.sheet,
-      mapping.exerciseList.columns.dayName,
-      row,
-      mapping,
-      issues,
-    );
+    const {
+      slotKey: slotColumn,
+      dayName: dayColumn,
+      exerciseNames,
+    } = mapping.exerciseList.columns;
+    const slotKey = textOf(read(slotColumn));
+    const dayName = textOf(read(dayColumn));
     if (!slotKey || !dayName) continue;
-    for (const column of mapping.exerciseList.columns.exerciseNames) {
-      const exerciseName = readTextAt(
-        sheet,
-        mapping.exerciseList.sheet,
-        column,
-        row,
-        mapping,
-        issues,
-      );
+    for (const column of exerciseNames) {
+      const exerciseName = textOf(read(column));
       if (!exerciseName) continue;
       const key = `${dayName}\u0000${exerciseName}`;
       const values = lookup.get(key) ?? [];
@@ -272,7 +253,7 @@ function sourceProvenance(
 }
 
 function parseSet(
-  sheet: WorkSheet,
+  read: (column: string) => CellRead,
   sheetName: string,
   row: number,
   setIndex: number,
@@ -302,24 +283,9 @@ function parseSet(
       provenance: sourceProvenance(sheetName, `A${row}:M${row}`, false, null),
     };
   }
-  const weight = numberOf(
-    cellAt(
-      sheet,
-      cellAddress(columns.weightKg, row),
-      sheetName,
-      mapping,
-      issues,
-    ),
-    mapping,
-  );
-  const rep = integerOf(
-    cellAt(sheet, cellAddress(columns.rep, row), sheetName, mapping, issues),
-    mapping,
-  );
-  const rpe = numberOf(
-    cellAt(sheet, cellAddress(columns.rpe, row), sheetName, mapping, issues),
-    mapping,
-  );
+  const weight = numberOf(read(columns.weightKg));
+  const rep = integerOf(read(columns.rep));
+  const rpe = numberOf(read(columns.rpe));
   const sourceRange = `${columns.weightKg}${row}:${columns.rpe}${row}`;
   const invalid =
     !weight.valid ||
@@ -379,7 +345,7 @@ function parseDate(
     addIssue(issues, "errors", "missing_date", location(sheetName, address));
     return { date: null, formulaResult: Boolean(read.cell?.f) };
   }
-  const date = excelDate(read, date1904, mapping);
+  const date = excelDate(read, date1904);
   if (!date) {
     addIssue(issues, "errors", "invalid_date", location(sheetName, address));
   }
@@ -393,36 +359,10 @@ function parseReadiness(
   mapping: WorkbookMapping,
   issues: IssueLists,
 ) {
-  const bodyWeight = numberOf(
-    cellAt(
-      sheet,
-      cellAddress(mapping.columns.bodyWeightKg, row),
-      sheetName,
-      mapping,
-      issues,
-    ),
-    mapping,
-  );
-  const sleep = numberOf(
-    cellAt(
-      sheet,
-      cellAddress(mapping.columns.sleepHours, row),
-      sheetName,
-      mapping,
-      issues,
-    ),
-    mapping,
-  );
-  const fatigue = numberOf(
-    cellAt(
-      sheet,
-      cellAddress(mapping.columns.fatigueOutOfTen, row),
-      sheetName,
-      mapping,
-      issues,
-    ),
-    mapping,
-  );
+  const read = rowReader(sheet, sheetName, row, mapping, issues);
+  const bodyWeight = numberOf(read(mapping.columns.bodyWeightKg));
+  const sleep = numberOf(read(mapping.columns.sleepHours));
+  const fatigue = numberOf(read(mapping.columns.fatigueOutOfTen));
   if (
     bodyWeight.present &&
     (!bodyWeight.valid ||
@@ -475,14 +415,9 @@ function parseExercise(
   lookup: Map<string, string[]>,
   issues: IssueLists,
 ): NormalizedExercise | null {
-  const exerciseRead = cellAt(
-    sheet,
-    cellAddress(mapping.columns.exercise, row),
-    sheetName,
-    mapping,
-    issues,
-  );
-  const exerciseName = textOf(exerciseRead, mapping);
+  const read = rowReader(sheet, sheetName, row, mapping, issues);
+  const exerciseRead = read(mapping.columns.exercise);
+  const exerciseName = textOf(exerciseRead);
   if (
     !exerciseName ||
     exerciseName === mapping.labels.memo ||
@@ -490,16 +425,7 @@ function parseExercise(
   ) {
     return null;
   }
-  const setCountRead = integerOf(
-    cellAt(
-      sheet,
-      cellAddress(mapping.columns.setCount, row),
-      sheetName,
-      mapping,
-      issues,
-    ),
-    mapping,
-  );
+  const setCountRead = integerOf(read(mapping.columns.setCount));
   const setCount = setCountRead.number;
   if (
     !setCountRead.valid ||
@@ -532,14 +458,8 @@ function parseExercise(
       location(sheetName, `A${row}`),
     );
   }
-  const techniqueRead = cellAt(
-    sheet,
-    cellAddress(mapping.columns.technique, row),
-    sheetName,
-    mapping,
-    issues,
-  );
-  const technique = textOf(techniqueRead, mapping);
+  const techniqueRead = read(mapping.columns.technique);
+  const technique = textOf(techniqueRead);
   const techniques: NormalizedTechnique[] = technique
     ? [
         {
@@ -559,51 +479,15 @@ function parseExercise(
         },
       ]
     : [];
-  const note = textOf(
-    cellAt(
-      sheet,
-      cellAddress(mapping.columns.note, row),
-      sheetName,
-      mapping,
-      issues,
-    ),
-    mapping,
-  );
+  const note = textOf(read(mapping.columns.note));
   const sets = Array.from({ length: setCount }, (_, setIndex) =>
-    parseSet(sheet, sheetName, row, setIndex, exerciseName, mapping, issues),
+    parseSet(read, sheetName, row, setIndex, exerciseName, mapping, issues),
   );
   const recommendation = {
     setCount,
-    repTarget: textOf(
-      cellAt(
-        sheet,
-        cellAddress(mapping.columns.repTarget, row),
-        sheetName,
-        mapping,
-        issues,
-      ),
-      mapping,
-    ),
-    targetRpe: textOf(
-      cellAt(
-        sheet,
-        cellAddress(mapping.columns.targetRpe, row),
-        sheetName,
-        mapping,
-        issues,
-      ),
-      mapping,
-    ),
-    rest: textOf(
-      cellAt(
-        sheet,
-        cellAddress(mapping.columns.rest, row),
-        sheetName,
-        mapping,
-        issues,
-      ),
-      mapping,
-    ),
+    repTarget: textOf(read(mapping.columns.repTarget)),
+    targetRpe: textOf(read(mapping.columns.targetRpe)),
+    rest: textOf(read(mapping.columns.rest)),
   };
   return {
     sourceKey: `${sheetName}:row-${row}`,
@@ -632,13 +516,14 @@ function parseBlock(
   let exerciseHeaderRow: number | null = null;
   let memoRow: number | null = null;
   for (let row = block.startRow; row < block.endRow; row += 1) {
-    const first = readTextAt(
-      sheet,
-      sheetName,
-      mapping.columns.exercise,
-      row,
-      mapping,
-      issues,
+    const first = textOf(
+      cellAt(
+        sheet,
+        cellAddress(mapping.columns.exercise, row),
+        sheetName,
+        mapping,
+        issues,
+      ),
     );
     if (first === mapping.labels.date) dateRow = row;
     if (first === mapping.labels.exerciseHeader) exerciseHeaderRow = row;
@@ -690,7 +575,6 @@ function parseBlock(
             mapping,
             issues,
           ),
-          mapping,
         );
   return {
     sourceKey: `${sheetName}:day-${block.day}`,
@@ -728,12 +612,10 @@ function countImport(
     exercises += session.exercises.length;
     for (const exercise of session.exercises) {
       sets += exercise.sets.length;
-      completedSets += exercise.sets.filter(
-        (set) => set.status === "completed",
-      ).length;
-      missingSets += exercise.sets.filter(
-        (set) => set.status === "missing",
-      ).length;
+      for (const set of exercise.sets) {
+        if (set.status === "completed") completedSets++;
+        else missingSets++;
+      }
       techniques += exercise.techniques.length;
     }
   }

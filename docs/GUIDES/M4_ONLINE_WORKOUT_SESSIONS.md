@@ -288,3 +288,37 @@ Playwrightのスマホ用テストで調整欄のスクリーンショットを�
 変更後に `pnpm lint`、`pnpm typecheck`、`pnpm test` が通った。単体テストは148件だった。
 テスト用のコピーで `PLAYWRIGHT_USE_PREVIEW=1` を指定し、リポジトリのE2E全6ファイルを実行した。
 本番用ビルドが成功し、46件が通った。画面別などの条件で14件がスキップされた。
+
+## セッション詳細の読み込み
+
+`src/server/workout-functions.ts` の `loadWorkout` は、各種目にセットとテクニックを対応づけて返す。
+以前は種目ごとに全件を走査していた。
+現在は `Map.groupBy` でセッション内の種目 ID ごとにまとめ、各種目に対応する記録だけを取り出す。
+
+この処理は SQL が返す順序を維持する。
+記録がない場合は空の配列を返し、取り込んだ記録には元のセルの情報を付ける。
+
+## 画面幅に応じた入力欄
+
+スマホとデスクトップでは、開始する Day のラベルとおすすめ表示の有無が異なる。
+`src/components/workout.tsx` の `daySelect` がこの違いを扱い、選択肢の生成、保存中の操作制限、選択を変えたときのエラー解除を共有する。
+
+セットのスキップでは、どちらの画面でも「その他」を選んだときだけメモが必要になる。
+理由とメモの入力欄とボタンを無効にする条件をまとめ、デスクトップの E2E でメモの入力前後にボタンの状態が変わることを確認した。
+
+## E2E のデータ準備
+
+テスト用データの投入と各シナリオの初期設定で、同じローカル D1 を使う。
+`e2e/support/auth.ts` の `runFixtureSql` にデータベースの指定と CLI の引数をまとめた。
+`e2e/workout.spec.ts` では各テストに必要な SQL をその場で確認できる。
+
+共通化前の13か所と実行時に渡す SQL を照合し、すべて一致した。
+初回表示直後にセッションを開始する認証と履歴のシナリオは、次のコマンドで5回ずつ実行し、10件とも成功した。
+
+```sh
+PLAYWRIGHT_USE_PREVIEW=1 PLAYWRIGHT_PORT=3029 pnpm test:e2e \
+  e2e/auth-boundary.spec.ts e2e/workout.spec.ts --project=desktop \
+  --grep 'rejects a workout mutation without|shows a completed workout in history' --repeat-each=5
+```
+
+[共通処理の検証](M7_HISTORY_AND_ANALYTICS.md#共通処理の検証)と同じ手順で、認証 URL とローカル D1 の保存先をテスト用に設定した。

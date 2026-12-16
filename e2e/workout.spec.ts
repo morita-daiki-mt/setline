@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import {
   expect,
   type Locator,
@@ -6,8 +5,7 @@ import {
   type Route,
   test,
 } from "@playwright/test";
-import { databaseId } from "../scripts/d1-id";
-import { useWorkoutFixture } from "./support/auth";
+import { runFixtureSql, useWorkoutFixture } from "./support/auth";
 
 async function selectNumber(page: Page, label: string, value: string) {
   const list = page.getByRole("listbox", { name: label });
@@ -22,25 +20,12 @@ test("skips a whole Day offline and proposes the next week after syncing", async
   page,
 }, testInfo) => {
   await useWorkoutFixture(context, testInfo);
-  execFileSync(
-    "pnpm",
-    [
-      "exec",
-      "cf",
-      "d1",
-      "raw",
-      databaseId,
-      "--local",
-      "--persist-to",
-      "/tmp/setline-e2e",
-      "--sql",
-      `UPDATE program SET weeks = 3 WHERE id = 'e2e-program';
+  runFixtureSql(
+    `UPDATE program SET weeks = 3 WHERE id = 'e2e-program';
        UPDATE cycle SET currentWeek = 2 WHERE id = 'e2e-cycle';
        INSERT INTO workout_session
          (id, ownerId, cycleId, dayId, week, status, startedAt, endedAt)
        VALUES ('e2e-week1', 'e2e-owner', 'e2e-cycle', 'e2e-day', 1, 'completed', 0, 1);`,
-    ],
-    { stdio: "ignore" },
   );
   await page.goto("/");
   await page.waitForLoadState("networkidle");
@@ -84,19 +69,8 @@ test("keeps the selected Day valid after skipping out of order", async ({
   page,
 }, testInfo) => {
   await useWorkoutFixture(context, testInfo);
-  execFileSync(
-    "pnpm",
-    [
-      "exec",
-      "cf",
-      "d1",
-      "raw",
-      databaseId,
-      "--local",
-      "--persist-to",
-      "/tmp/setline-e2e",
-      "--sql",
-      `
+  runFixtureSql(
+    `
     UPDATE program SET dayCount = 2 WHERE id = 'e2e-program';
     INSERT INTO program_day (id, programId, orderIndex, name)
       VALUES ('e2e-day-other', 'e2e-program', 1, 'Day Other');
@@ -111,8 +85,6 @@ test("keeps the selected Day valid after skipping out of order", async ({
       SELECT 'e2e-target-other', cycleId, 'e2e-slot-other', week, weightGrams, rep, targetRpe, approved, snapshot, createdAt
       FROM cycle_target WHERE id = 'e2e-target';
   `,
-    ],
-    { stdio: "ignore" },
   );
   await page.goto("/");
   await page.waitForLoadState("networkidle");
@@ -237,21 +209,8 @@ test("runs online workout state transitions", async ({
 }, testInfo) => {
   test.skip(testInfo.project.name === "mobile", "desktop flow");
   await useWorkoutFixture(context, testInfo);
-  execFileSync(
-    "pnpm",
-    [
-      "exec",
-      "cf",
-      "d1",
-      "raw",
-      databaseId,
-      "--local",
-      "--persist-to",
-      "/tmp/setline-e2e",
-      "--sql",
-      "UPDATE exercise_slot SET setCount = 2 WHERE id = 'e2e-slot'; UPDATE cycle_slot_selection SET snapshot = json_set(snapshot, '$.slot.setCount', 2) WHERE id = 'e2e-selection'",
-    ],
-    { stdio: "ignore" },
+  runFixtureSql(
+    "UPDATE exercise_slot SET setCount = 2 WHERE id = 'e2e-slot'; UPDATE cycle_slot_selection SET snapshot = json_set(snapshot, '$.slot.setCount', 2) WHERE id = 'e2e-selection'",
   );
   await page.goto("/");
 
@@ -263,6 +222,15 @@ test("runs online workout state transitions", async ({
   await expect(
     page.getByRole("heading", { name: "セッション", exact: true }),
   ).toBeVisible();
+  const skipReason = page.getByLabel("スキップ理由").first();
+  await skipReason.selectOption("other");
+  const skip = page
+    .getByRole("button", { name: "スキップ", exact: true })
+    .first();
+  await expect(skip).toBeDisabled();
+  await page.getByLabel("メモ（必須）").fill("テスト");
+  await expect(skip).toBeEnabled();
+  await skipReason.selectOption("time");
   const rpeButton = page.getByRole("button", {
     name: /セット 1 RPE 8で完了/,
   });
@@ -353,19 +321,8 @@ test("opens a history day and edits only the selected exercise", async ({
   page,
 }, testInfo) => {
   await useWorkoutFixture(context, testInfo);
-  execFileSync(
-    "pnpm",
-    [
-      "exec",
-      "cf",
-      "d1",
-      "raw",
-      databaseId,
-      "--local",
-      "--persist-to",
-      "/tmp/setline-e2e",
-      "--sql",
-      `INSERT INTO exercise
+  runFixtureSql(
+    `INSERT INTO exercise
          (id, ownerId, name, weightMode, unit, minIncrementGrams, createdAt, updatedAt)
        VALUES ('e2e-unilateral', 'e2e-owner', 'E2E片側ロー', 'unilateral', 'kg', 1000, 0, 0);
        INSERT INTO workout_session
@@ -393,8 +350,6 @@ test("opens a history day and edits only the selected exercise", async ({
        VALUES ('e2e-history-edit', 70000, 7, 3);
        INSERT INTO session_review (sessionId, quickReview, note)
        VALUES ('e2e-history-edit', 'good', '保持するメモ');`,
-    ],
-    { stdio: "ignore" },
   );
 
   await page.goto("/history");
@@ -575,19 +530,8 @@ test("shows recorded exercises and multiple body-part lines", async ({
   await useWorkoutFixture(context, testInfo);
   const first = Date.parse("2026-09-20T03:00:00Z");
   const second = Date.parse("2026-09-21T03:00:00Z");
-  execFileSync(
-    "pnpm",
-    [
-      "exec",
-      "cf",
-      "d1",
-      "raw",
-      databaseId,
-      "--local",
-      "--persist-to",
-      "/tmp/setline-e2e",
-      "--sql",
-      `INSERT INTO exercise (id, ownerId, name, weightMode, unit, minIncrementGrams, createdAt, updatedAt)
+  runFixtureSql(
+    `INSERT INTO exercise (id, ownerId, name, weightMode, unit, minIncrementGrams, createdAt, updatedAt)
        VALUES ('progress-bench', 'e2e-owner', 'ベンチプレス', 'external', 'kg', 1000, 0, 0),
               ('progress-row', 'e2e-owner', 'シーテッドロウ', 'external', 'kg', 1000, 0, 0),
               ('progress-unused', 'e2e-owner', '未記録の種目', 'external', 'kg', 1000, 0, 0);
@@ -604,8 +548,6 @@ test("shows recorded exercises and multiple body-part lines", async ({
               ('progress-row-set-1', 'progress-row-1', 'work', 0, 'completed', 30000, 5, ${first + 30000}),
               ('progress-bench-set-2', 'progress-bench-2', 'work', 0, 'completed', 22000, 5, ${second + 30000}),
               ('progress-row-set-2', 'progress-row-2', 'work', 0, 'completed', 33000, 5, ${second + 30000})`,
-    ],
-    { stdio: "ignore" },
   );
   await page.goto("/progress?from=2026-09-20&to=2026-09-20");
   const growth = page
@@ -659,6 +601,8 @@ test("shows recorded exercises and multiple body-part lines", async ({
   await page.getByLabel("開始日").fill("2026-09-22");
   await expect(page.getByLabel("開始日")).toHaveValue("2026-09-22");
   await expect(page.getByLabel("終了日")).toHaveValue("2026-09-22");
+  await expect(slider).toHaveValue("0");
+  await expect(weightChart).toContainText("1 / 2件");
   await page.getByRole("button", { name: "適用" }).click();
   await expect(
     page.getByRole("heading", { name: "種目別の進捗" }),
@@ -672,27 +616,14 @@ test("keeps delayed history pages out of a new filter and renders missing readin
   page,
 }, testInfo) => {
   await useWorkoutFixture(context, testInfo);
-  execFileSync(
-    "pnpm",
-    [
-      "exec",
-      "cf",
-      "d1",
-      "raw",
-      databaseId,
-      "--local",
-      "--persist-to",
-      "/tmp/setline-e2e",
-      "--sql",
-      `WITH RECURSIVE numbers(n) AS (
+  runFixtureSql(
+    `WITH RECURSIVE numbers(n) AS (
        VALUES(1) UNION ALL SELECT n + 1 FROM numbers WHERE n < 23
      ) INSERT INTO workout_session
        (id, ownerId, cycleId, dayId, week, status, startedAt, endedAt)
        SELECT 'history-e2e-' || n, 'e2e-owner', 'e2e-cycle', 'e2e-day',
               n, 'completed', 1788800400000 + n, 1788800460000 + n
        FROM numbers`,
-    ],
-    { stdio: "ignore" },
   );
   await page.goto("/history");
   await expect(page.locator('a[href^="/history/"]:visible')).toHaveCount(20);
@@ -882,21 +813,8 @@ test("runs the SP workout flow through completion", async ({
 test("sets up a DAY menu on SP", async ({ context, page }, testInfo) => {
   test.skip(testInfo.project.name !== "mobile", "SP setup");
   await useWorkoutFixture(context, testInfo);
-  execFileSync(
-    "pnpm",
-    [
-      "exec",
-      "cf",
-      "d1",
-      "raw",
-      databaseId,
-      "--local",
-      "--persist-to",
-      "/tmp/setline-e2e",
-      "--sql",
-      "DELETE FROM cycle_target WHERE cycleId = 'e2e-cycle'; DELETE FROM cycle_slot_selection WHERE cycleId = 'e2e-cycle'; DELETE FROM cycle WHERE id = 'e2e-cycle'",
-    ],
-    { stdio: "ignore" },
+  runFixtureSql(
+    "DELETE FROM cycle_target WHERE cycleId = 'e2e-cycle'; DELETE FROM cycle_slot_selection WHERE cycleId = 'e2e-cycle'; DELETE FROM cycle WHERE id = 'e2e-cycle'",
   );
   await page.goto("/");
   await page.waitForLoadState("networkidle");
@@ -939,19 +857,8 @@ test("shows the DAY menu after a completed cycle", async ({
   page,
 }, testInfo) => {
   await useWorkoutFixture(context, testInfo);
-  execFileSync(
-    "pnpm",
-    [
-      "exec",
-      "cf",
-      "d1",
-      "raw",
-      databaseId,
-      "--local",
-      "--persist-to",
-      "/tmp/setline-e2e",
-      "--sql",
-      `UPDATE program_day SET name = 'UPPER A' WHERE id = 'e2e-day';
+  runFixtureSql(
+    `UPDATE program_day SET name = 'UPPER A' WHERE id = 'e2e-day';
        INSERT INTO program_day (id, programId, orderIndex, name)
        VALUES ('e2e-day-2', 'e2e-program', 1, 'LOWER A');
        INSERT INTO exercise_slot
@@ -977,8 +884,6 @@ test("shows the DAY menu after a completed cycle", async ({
          (id, ownerId, cycleId, dayId, week, status, startedAt, endedAt, revision)
        VALUES ('e2e-history', 'e2e-owner', 'e2e-cycle', 'e2e-day', 2,
          'completed', 1788220800000, 1788224400000, 0)`,
-    ],
-    { stdio: "ignore" },
   );
   await page.goto("/");
   await expect(
@@ -1010,19 +915,8 @@ test("starts with DAY defaults and edits DAY 2 on a blank account", async ({
 }, testInfo) => {
   test.setTimeout(60_000);
   await useWorkoutFixture(context, testInfo);
-  execFileSync(
-    "pnpm",
-    [
-      "exec",
-      "cf",
-      "d1",
-      "raw",
-      databaseId,
-      "--local",
-      "--persist-to",
-      "/tmp/setline-e2e",
-      "--sql",
-      `DELETE FROM cycle_target WHERE cycleId = 'e2e-cycle';
+  runFixtureSql(
+    `DELETE FROM cycle_target WHERE cycleId = 'e2e-cycle';
        DELETE FROM cycle_slot_selection WHERE cycleId = 'e2e-cycle';
        DELETE FROM cycle WHERE id = 'e2e-cycle';
        DELETE FROM slot_option WHERE slotId = 'e2e-slot';
@@ -1030,8 +924,6 @@ test("starts with DAY defaults and edits DAY 2 on a blank account", async ({
        DELETE FROM program_day WHERE programId = 'e2e-program';
        DELETE FROM program WHERE id = 'e2e-program';
        DELETE FROM exercise WHERE ownerId = 'e2e-owner'`,
-    ],
-    { stdio: "ignore" },
   );
   await page.goto("/");
   await expect(
@@ -1091,19 +983,8 @@ test("removes and restores a DAY menu exercise on SP", async ({
 }, testInfo) => {
   test.skip(testInfo.project.name !== "mobile", "SP setup");
   await useWorkoutFixture(context, testInfo);
-  execFileSync(
-    "pnpm",
-    [
-      "exec",
-      "cf",
-      "d1",
-      "raw",
-      databaseId,
-      "--local",
-      "--persist-to",
-      "/tmp/setline-e2e",
-      "--sql",
-      `DELETE FROM cycle_target WHERE cycleId = 'e2e-cycle';
+  runFixtureSql(
+    `DELETE FROM cycle_target WHERE cycleId = 'e2e-cycle';
       DELETE FROM cycle_slot_selection WHERE cycleId = 'e2e-cycle';
       DELETE FROM cycle WHERE id = 'e2e-cycle';
       INSERT INTO exercise (id, ownerId, name, weightMode, unit, minIncrementGrams, note, referenceUrl, createdAt, updatedAt)
@@ -1121,8 +1002,6 @@ test("removes and restores a DAY menu exercise on SP", async ({
       INSERT INTO slot_option (id, slotId, exerciseId, orderIndex)
       VALUES ('e2e-day2-option-1', 'e2e-day2-slot-1', 'e2e-exercise', 0),
              ('e2e-day2-option-2', 'e2e-day2-slot-2', 'e2e-exercise', 0)`,
-    ],
-    { stdio: "ignore" },
   );
   await page.goto("/");
   await page.waitForLoadState("networkidle");
@@ -1159,24 +1038,11 @@ test("edits REP and RPE during SP rest", async ({
   test.skip(testInfo.project.name !== "mobile", "SP rest");
   test.setTimeout(60_000);
   await useWorkoutFixture(context, testInfo);
-  execFileSync(
-    "pnpm",
-    [
-      "exec",
-      "cf",
-      "d1",
-      "raw",
-      databaseId,
-      "--local",
-      "--persist-to",
-      "/tmp/setline-e2e",
-      "--sql",
-      `UPDATE exercise_slot SET setCount = 2 WHERE id = 'e2e-slot';
+  runFixtureSql(
+    `UPDATE exercise_slot SET setCount = 2 WHERE id = 'e2e-slot';
        UPDATE cycle_slot_selection SET snapshot = json_set(snapshot, '$.slot.setCount', 2,
          '$.slot.targetsByWeek', json('[{"repMin":4,"repMax":11,"rpes":[6,{"min":9,"max":10}]}]'))
        WHERE id = 'e2e-selection'`,
-    ],
-    { stdio: "ignore" },
   );
   await page.goto("/");
   await page.waitForLoadState("networkidle");

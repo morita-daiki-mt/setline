@@ -182,7 +182,6 @@ export function filterComparableSets(
         effectiveRep(set, criteria.weightMode) !== null
       );
     })
-    .slice()
     .sort((left, right) => {
       const order = sessionOrder(right) - sessionOrder(left);
       if (order !== 0) return order;
@@ -211,7 +210,7 @@ export function selectBestSet(
     );
   });
   return (
-    qualified.slice().sort((left, right) => {
+    qualified.sort((left, right) => {
       const weight = (actualWeight(right) ?? 0) - (actualWeight(left) ?? 0);
       if (weight !== 0) return weight;
       const rep =
@@ -365,7 +364,6 @@ function latestSuccessfulSet(
   return (
     sets
       .filter((set) => (effectiveRep(set, weightMode) ?? 0) >= repMin)
-      .slice()
       .sort(
         (left, right) =>
           (right.completedAt ?? 0) - (left.completedAt ?? 0) ||
@@ -375,6 +373,15 @@ function latestSuccessfulSet(
   );
 }
 
+function uniformReps(count: number, rep: number, weightMode?: WeightMode) {
+  const reps = Array.from({ length: count }, () => rep);
+  return {
+    reps,
+    leftReps: weightMode === "unilateral" ? reps.slice() : null,
+    rightReps: weightMode === "unilateral" ? reps.slice() : null,
+  };
+}
+
 function repsForSession(
   sets: readonly HistoricalSet[],
   setCount: number,
@@ -382,15 +389,11 @@ function repsForSession(
   repMax: number,
   weightMode?: WeightMode,
 ) {
-  const reps = Array.from({ length: setCount }, () => repMin);
-  const leftReps =
-    weightMode === "unilateral"
-      ? Array.from({ length: setCount }, () => repMin)
-      : null;
-  const rightReps =
-    weightMode === "unilateral"
-      ? Array.from({ length: setCount }, () => repMin)
-      : null;
+  const { reps, leftReps, rightReps } = uniformReps(
+    setCount,
+    repMin,
+    weightMode,
+  );
   for (const set of sets) {
     const index = set.orderIndex ?? 0;
     if (index < 0 || index >= setCount) continue;
@@ -508,32 +511,42 @@ export function recommendSet({
   const best = latest
     ? selectBestSet(latest.sets, targetRpe, weightMode)
     : null;
-  const initialRep = clampRep(currentRep, repMin, repMax);
-  const baseReps = Array.from({ length: normalizedSetCount }, () => initialRep);
-  const emptySides = weightMode === "unilateral" ? baseReps.slice() : null;
-  const emptyRightSides = weightMode === "unilateral" ? baseReps.slice() : null;
-  const initialWeight = roundWeightToIncrement(weightGrams, minIncrementGrams);
-  const initialWarmup = generateWarmupSets({
-    workingWeightGrams: initialWeight,
-    minIncrementGrams,
-    repMin,
-    isPrimary,
-  });
+  function target(weightGrams: number, rep: number) {
+    return {
+      weightGrams,
+      rep,
+      targetRpe,
+      restSeconds,
+      warmup: generateWarmupSets({
+        workingWeightGrams: weightGrams,
+        minIncrementGrams,
+        repMin,
+        isPrimary,
+      }),
+    };
+  }
+
+  function fixedTarget(weight: number, rep: number) {
+    return {
+      ...target(weight, rep),
+      ...uniformReps(normalizedSetCount, rep, weightMode),
+    };
+  }
+
+  function initialTarget() {
+    return fixedTarget(
+      roundWeightToIncrement(weightGrams, minIncrementGrams),
+      clampRep(currentRep, repMin, repMax),
+    );
+  }
 
   if (!latest) {
     return {
-      weightGrams: initialWeight,
-      rep: initialRep,
-      reps: baseReps,
-      leftReps: emptySides,
-      rightReps: emptyRightSides,
-      targetRpe,
-      restSeconds,
+      ...initialTarget(),
       reasonCode: "no-comparable-history",
       params: { repMin, repMax },
       usedSetIds: [],
       previous: null,
-      warmup: initialWarmup,
     } satisfies Recommendation;
   }
 
@@ -553,19 +566,10 @@ export function recommendSet({
     const successWeight = actualWeight(successSet);
     if (successWeight !== null) {
       return {
-        weightGrams: roundWeightToIncrement(successWeight, minIncrementGrams),
-        rep: repMin,
-        reps: Array.from({ length: normalizedSetCount }, () => repMin),
-        leftReps:
-          weightMode === "unilateral"
-            ? Array.from({ length: normalizedSetCount }, () => repMin)
-            : null,
-        rightReps:
-          weightMode === "unilateral"
-            ? Array.from({ length: normalizedSetCount }, () => repMin)
-            : null,
-        targetRpe,
-        restSeconds,
+        ...fixedTarget(
+          roundWeightToIncrement(successWeight, minIncrementGrams),
+          repMin,
+        ),
         reasonCode: "decrease-after-two-failed-sessions",
         params: {
           repMin,
@@ -578,97 +582,56 @@ export function recommendSet({
           latestSuccess.sets,
         ),
         previous: previousFromSet(best ?? latest.sets[0], weightMode),
-        warmup: generateWarmupSets({
-          workingWeightGrams: roundWeightToIncrement(
-            successWeight,
-            minIncrementGrams,
-          ),
-          minIncrementGrams,
-          repMin,
-          isPrimary,
-        }),
       } satisfies Recommendation;
     }
   }
 
   if (!best) {
     return {
-      weightGrams: initialWeight,
-      rep: initialRep,
-      reps: baseReps,
-      leftReps: emptySides,
-      rightReps: emptyRightSides,
-      targetRpe,
-      restSeconds,
+      ...initialTarget(),
       reasonCode: "no-rpe-qualified-set",
       params: { repMin, repMax },
       usedSetIds: uniqueSetIds(latest.sets),
       previous: latest.sets[0]
         ? previousFromSet(latest.sets[0], weightMode)
         : null,
-      warmup: initialWarmup,
     } satisfies Recommendation;
   }
 
   const bestRep = effectiveRep(best, weightMode) ?? repMin;
   const previous = previousFromSet(best, weightMode);
-  if (failures && !latestSuccess) {
-    const bestWeight = roundWeightToIncrement(
-      actualWeight(best) ?? weightGrams,
-      minIncrementGrams,
-    );
-    const nextReps = repsForSession(
-      latest.sets,
+  const bestWeight = roundWeightToIncrement(
+    actualWeight(best) ?? weightGrams,
+    minIncrementGrams,
+  );
+  function maintainWeight(sets: readonly HistoricalSet[]) {
+    const next = repsForSession(
+      sets,
       normalizedSetCount,
       repMin,
       repMax,
       weightMode,
     );
+    return { ...target(bestWeight, next.reps[0] ?? repMin), ...next };
+  }
+
+  if (failures && !latestSuccess) {
     return {
-      weightGrams: bestWeight,
-      rep: nextReps.reps[0] ?? repMin,
-      reps: nextReps.reps,
-      leftReps: nextReps.leftReps,
-      rightReps: nextReps.rightReps,
-      targetRpe,
-      restSeconds,
+      ...maintainWeight(latest.sets),
       reasonCode: "increase-blocked-after-failures",
       params: { repMin, failedSessions: 2 },
       usedSetIds: uniqueSetIds(latest.sets, sessions[1]?.sets ?? []),
       previous,
-      warmup: generateWarmupSets({
-        workingWeightGrams: bestWeight,
-        minIncrementGrams,
-        repMin,
-        isPrimary,
-      }),
     } satisfies Recommendation;
   }
   if (bestRep >= repMax) {
-    const bestWeight = roundWeightToIncrement(
-      actualWeight(best) ?? weightGrams,
-      minIncrementGrams,
-    );
     const nextWeight = roundWeightToIncrement(
       bestWeight + minIncrementGrams,
       minIncrementGrams,
     );
     if (nextWeight <= bestWeight) {
-      const nextReps = repsForSession(
-        latest.sets,
-        normalizedSetCount,
-        repMin,
-        repMax,
-        weightMode,
-      );
       return {
-        weightGrams: bestWeight,
-        rep: nextReps.reps[0] ?? repMin,
-        reps: nextReps.reps,
-        leftReps: nextReps.leftReps,
-        rightReps: nextReps.rightReps,
-        targetRpe,
-        restSeconds,
+        ...maintainWeight(latest.sets),
         reasonCode: "weight-limit-reached",
         params: {
           repMax,
@@ -677,72 +640,23 @@ export function recommendSet({
         },
         usedSetIds: uniqueSetIds(latest.sets),
         previous,
-        warmup: generateWarmupSets({
-          workingWeightGrams: bestWeight,
-          minIncrementGrams,
-          repMin,
-          isPrimary,
-        }),
       } satisfies Recommendation;
     }
     return {
-      weightGrams: nextWeight,
-      rep: repMin,
-      reps: Array.from({ length: normalizedSetCount }, () => repMin),
-      leftReps:
-        weightMode === "unilateral"
-          ? Array.from({ length: normalizedSetCount }, () => repMin)
-          : null,
-      rightReps:
-        weightMode === "unilateral"
-          ? Array.from({ length: normalizedSetCount }, () => repMin)
-          : null,
-      targetRpe,
-      restSeconds,
+      ...fixedTarget(nextWeight, repMin),
       reasonCode: "increase-after-top-reps",
       params: { repMax, incrementGrams: minIncrementGrams },
       usedSetIds: [best.id],
       previous,
-      warmup: generateWarmupSets({
-        workingWeightGrams: nextWeight,
-        minIncrementGrams,
-        repMin,
-        isPrimary,
-      }),
     } satisfies Recommendation;
   }
 
-  const nextReps = repsForSession(
-    latest.sets,
-    normalizedSetCount,
-    repMin,
-    repMax,
-    weightMode,
-  );
   return {
-    weightGrams: roundWeightToIncrement(
-      actualWeight(best) ?? weightGrams,
-      minIncrementGrams,
-    ),
-    rep: nextReps.reps[0] ?? repMin,
-    reps: nextReps.reps,
-    leftReps: nextReps.leftReps,
-    rightReps: nextReps.rightReps,
-    targetRpe,
-    restSeconds,
+    ...maintainWeight(latest.sets),
     reasonCode: "maintain-set-reps",
     params: { repMin, repMax, repIncrement: 1 },
     usedSetIds: uniqueSetIds(latest.sets),
     previous,
-    warmup: generateWarmupSets({
-      workingWeightGrams: roundWeightToIncrement(
-        actualWeight(best) ?? weightGrams,
-        minIncrementGrams,
-      ),
-      minIncrementGrams,
-      repMin,
-      isPrimary,
-    }),
   } satisfies Recommendation;
 }
 

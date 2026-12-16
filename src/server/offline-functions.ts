@@ -1,10 +1,9 @@
 import { createServerFn } from "@tanstack/react-start";
-import { slotForWeek } from "#/domain/cycles";
-import {
-  type HistoricalSet,
-  type RecommendationSnapshot,
-  recommendSet,
-} from "#/domain/recommendation";
+import { first } from "#/db/queries";
+import type { SelectionSnapshot } from "#/domain/cycles";
+import type { RecommendationSnapshot } from "#/domain/recommendation";
+import { badRequest, conflict } from "#/server/http-errors";
+import { runtimeDb } from "#/server/runtime-db";
 import { ownerMiddleware } from "./authorization";
 import {
   offlineBootstrapInputSchema,
@@ -15,15 +14,14 @@ import {
   transferSessionLeaseInputSchema,
 } from "./offline-input";
 import {
-  createWorkoutSourceFingerprint,
   getWorkoutDashboardForOwner,
   loadWorkout,
   recordSetForOwner,
-  type SelectionSnapshot,
   startWorkoutForOwner,
   syncMutationGuard,
   updateWorkoutForOwner,
 } from "./workout-functions";
+import { loadWorkoutSource } from "./workout-source";
 
 type SyncMutationRow = {
   clientMutationId: string;
@@ -100,26 +98,6 @@ export type OfflineStartTemplate = {
   importSource: null;
 };
 
-async function runtimeDb() {
-  const { getRuntimeEnv } = await import("./runtime-env");
-  return getRuntimeEnv().DB;
-}
-
-async function first<T>(db: D1Database, query: string, ...params: unknown[]) {
-  return db
-    .prepare(query)
-    .bind(...params)
-    .first<T>();
-}
-
-function badRequest(message: string): never {
-  throw new Response(message, { status: 400 });
-}
-
-function conflict(message: string): never {
-  throw new Response(message, { status: 409 });
-}
-
 function responseMessage(error: unknown) {
   if (error instanceof Response && error.status === 409) {
     return "記録の状態が変わったため、この操作を保存できませんでした";
@@ -139,31 +117,36 @@ async function ensureDevice(
   deviceId: string,
   deviceName: string,
 ) {
-  const existing = await first<{ ownerId: string }>(
-    db,
-    "SELECT ownerId FROM device WHERE id = ?",
-    deviceId,
-  );
-  if (existing && existing.ownerId !== ownerId) {
-    badRequest("Device is not available");
-  }
   const now = Date.now();
-  if (existing) {
-    await db
-      .prepare(
-        "UPDATE device SET name = ?, updatedAt = ? WHERE id = ? AND ownerId = ?",
-      )
-      .bind(deviceName, now, deviceId, ownerId)
-      .run();
-  } else {
-    await db
-      .prepare(
-        `INSERT INTO device (id, ownerId, name, lastSyncedAt, createdAt, updatedAt)
-         VALUES (?, ?, ?, NULL, ?, ?)`,
-      )
-      .bind(deviceId, ownerId, deviceName, now, now)
-      .run();
-  }
+  const device = await first<{
+    id: string;
+    name: string;
+    lastSyncedAt: number | null;
+  }>(
+    db,
+    `INSERT INTO device (id, ownerId, name, createdAt, updatedAt)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET name = excluded.name, updatedAt = excluded.updatedAt
+     WHERE device.ownerId = excluded.ownerId
+     RETURNING id, name, lastSyncedAt`,
+    deviceId,
+    ownerId,
+    deviceName,
+    now,
+    now,
+  );
+  if (!device) badRequest("Device is not available");
+  return device;
+}
+
+async function unresolvedConflictCount(db: D1Database, ownerId: string) {
+  const conflicts = await first<{ count: number }>(
+    db,
+    `SELECT COUNT(*) AS count FROM sync_conflict
+     WHERE ownerId = ? AND status = 'unresolved'`,
+    ownerId,
+  );
+  return conflicts?.count ?? 0;
 }
 
 async function buildOfflineStartTemplate(
@@ -182,157 +165,35 @@ async function buildOfflineStartTemplate(
     ownerId,
   );
   if (!day) return null;
-  const selections = await db
-    .prepare(
-      `SELECT css.slotId, css.exerciseId, css.snapshot, ct.week AS targetWeek,
-              ct.weightGrams, ct.rep, ct.targetRpe
-       FROM cycle_slot_selection css
-       JOIN exercise_slot es ON es.id = css.slotId
-       LEFT JOIN cycle_target ct ON ct.cycleId = css.cycleId
-         AND ct.slotId = css.slotId AND ct.approved = 1
-         AND ct.week = (
-           SELECT MAX(candidate.week) FROM cycle_target candidate
-           WHERE candidate.cycleId = css.cycleId
-             AND candidate.slotId = css.slotId AND candidate.approved = 1
-             AND candidate.week IN (?, 1)
-         )
-       WHERE css.cycleId = ? AND es.dayId = ?
-       ORDER BY es.orderIndex`,
-    )
-    .bind(cycle.currentWeek, cycle.id, dayId)
-    .all<{
-      slotId: string;
-      exerciseId: string;
-      snapshot: string;
-      targetWeek: number | null;
-      weightGrams: number | null;
-      rep: number | null;
-      targetRpe: number | null;
-    }>();
-  if (
-    selections.results.length === 0 ||
-    selections.results.some(
-      (selection) =>
-        selection.targetWeek === null ||
-        selection.weightGrams === null ||
-        selection.rep === null,
-    )
-  ) {
-    return null;
-  }
-
-  const exerciseIds = [
-    ...new Set(selections.results.map((selection) => selection.exerciseId)),
-  ];
-  const slotIds = [
-    ...new Set(selections.results.map((selection) => selection.slotId)),
-  ];
-  const comparableHistory = await db
-    .prepare(
-      `SELECT sl.id, ws.id AS sessionId, ws.ownerId, se.exerciseId, se.slotId,
-              ws.status AS sessionStatus, ws.endedAt AS sessionEndedAt,
-              ws.startedAt AS sessionStartedAt, ws.revision AS sessionRevision,
-              sl.kind, sl.status,
-              sl.orderIndex, sl.actualWeightGrams, sl.actualRep, sl.leftRep,
-              sl.rightRep, sl.rpe, sl.completedAt,
-              CASE WHEN ws.status = 'partially-completed' AND EXISTS (
-                SELECT 1 FROM set_log pain
-                JOIN session_exercise stopped ON stopped.id = pain.sessionExerciseId
-                WHERE stopped.sessionId = ws.id AND pain.status = 'skipped'
-                  AND pain.skipReason = 'pain'
-              ) THEN 1 ELSE 0 END AS sessionPainStop,
-              COALESCE(
-                json_extract(se.slotSnapshot, '$.rule.excludeFromProgression'),
-                json_extract(css.snapshot, '$.rule.excludeFromProgression')
-              ) AS excludeFromProgression
-       FROM set_log sl
-       JOIN session_exercise se ON se.id = sl.sessionExerciseId
-       JOIN workout_session ws ON ws.id = se.sessionId
-       LEFT JOIN cycle_slot_selection css
-         ON css.cycleId = ws.cycleId AND css.slotId = se.slotId
-       WHERE ws.ownerId = ?
-         AND ws.status IN ('completed', 'partially-completed')
-         AND sl.status IN ('completed', 'skipped', 'missing')
-         AND sl.kind = 'work'
-         AND se.exerciseId IN (${exerciseIds.map(() => "?").join(", ")})
-         AND se.slotId IN (${slotIds.map(() => "?").join(", ")})
-       ORDER BY COALESCE(ws.endedAt, ws.startedAt) DESC, ws.id DESC,
-                sl.orderIndex DESC, sl.id DESC`,
-    )
-    .bind(ownerId, ...exerciseIds, ...slotIds)
-    .all<HistoricalSet>();
-
-  const sourceFingerprint = await createWorkoutSourceFingerprint({
-    cycleId: cycle.id,
-    programId: cycle.programId,
-    week: cycle.currentWeek,
-    dayId,
-    selections: selections.results,
-    history: comparableHistory.results,
-  });
+  const source = await loadWorkoutSource(db, ownerId, cycle, dayId);
+  if (source.error !== undefined) return null;
+  const sourceFingerprint = await source.fingerprint();
 
   const sessionId = crypto.randomUUID();
   const startedAt = Date.now();
   const exercises: OfflineStartTemplate["exercises"] = [];
-  for (const [index, selection] of selections.results.entries()) {
-    const snapshot = JSON.parse(selection.snapshot) as SelectionSnapshot;
-    const slot = slotForWeek(
-      snapshot.slot,
-      cycle.currentWeek,
-      selection.targetRpe,
+  for (const [index, selection] of source.selections.entries()) {
+    const { snapshot, slot, recommendation, workSets } = source.planExercise(
+      selection,
+      index,
     );
-    const recommendationInput = {
-      ownerId,
-      exerciseId: selection.exerciseId,
-      slotId: selection.slotId,
-      weightGrams: selection.weightGrams ?? 0,
-      currentRep: selection.rep ?? 0,
-      repMin: slot.repMin,
-      repMax: slot.repMax,
-      targetRpe: selection.targetRpe,
-      restSeconds: snapshot.slot.restMaxSeconds,
-      minIncrementGrams: snapshot.exercise.minIncrementGrams,
-      weightMode: snapshot.exercise.weightMode,
-      history: comparableHistory.results,
-      setCount: slot.setCount,
-      isPrimary: index === 0,
-    } as const;
-    const calculatedRecommendation = recommendSet(recommendationInput);
-    const recommendation =
-      cycle.currentWeek === 1
-        ? {
-            ...recommendSet({ ...recommendationInput, history: [] }),
-            reasonCode: calculatedRecommendation.reasonCode,
-            params: calculatedRecommendation.params,
-            usedSetIds: calculatedRecommendation.usedSetIds,
-            previous: calculatedRecommendation.previous,
-          }
-        : calculatedRecommendation;
     const sessionExerciseId = crypto.randomUUID();
-    const sets: OfflineStartTemplate["exercises"][number]["sets"] = [];
-    for (let orderIndex = 0; orderIndex < slot.setCount; orderIndex += 1) {
-      sets.push({
-        id: crypto.randomUUID(),
-        sessionExerciseId,
-        kind: "work",
-        orderIndex,
-        status: "pending",
-        recommendedWeightGrams: recommendation.weightGrams,
-        recommendedRep: recommendation.reps[orderIndex] ?? recommendation.rep,
-        actualWeightGrams: null,
-        actualRep: null,
-        leftRep: null,
-        rightRep: null,
-        targetRpe: slot.setTargetRpes?.[orderIndex] ?? slot.targetRpe,
-        rpe: null,
-        restSeconds: snapshot.slot.restMaxSeconds,
-        restEndsAt: null,
-        completedAt: null,
-        skipReason: null,
-        skipNote: null,
-        provenance: null,
-      });
-    }
+    const sets = workSets.map((set) => ({
+      id: crypto.randomUUID(),
+      sessionExerciseId,
+      ...set,
+      status: "pending" as const,
+      actualWeightGrams: null,
+      actualRep: null,
+      leftRep: null,
+      rightRep: null,
+      rpe: null,
+      restEndsAt: null,
+      completedAt: null,
+      skipReason: null,
+      skipNote: null,
+      provenance: null,
+    }));
     exercises.push({
       id: sessionExerciseId,
       slotId: selection.slotId,
@@ -341,15 +202,7 @@ async function buildOfflineStartTemplate(
       status: "pending",
       exercise: snapshot.exercise,
       slot,
-      recommendation: {
-        ...recommendation,
-        source:
-          cycle.currentWeek === 1
-            ? "approved-target"
-            : selection.targetWeek === 1
-              ? "week-1-carryover"
-              : "m5-recommendation",
-      },
+      recommendation,
       sets,
       techniques: [],
     });
@@ -728,7 +581,7 @@ export async function getOfflineBootstrapForOwner(
   deviceName: string,
   dayId?: string,
 ) {
-  await ensureDevice(db, ownerId, deviceId, deviceName);
+  const device = await ensureDevice(db, ownerId, deviceId, deviceName);
   const dashboard = await getWorkoutDashboardForOwner(db, ownerId);
   const startTemplate =
     dashboard.cycle &&
@@ -748,28 +601,12 @@ export async function getOfflineBootstrapForOwner(
         dashboard.activeSession.id,
       )
     : null;
-  const conflicts = await first<{ count: number }>(
-    db,
-    `SELECT COUNT(*) AS count FROM sync_conflict
-     WHERE ownerId = ? AND status = 'unresolved'`,
-    ownerId,
-  );
-  const device = await first<{
-    id: string;
-    name: string;
-    lastSyncedAt: number | null;
-  }>(
-    db,
-    "SELECT id, name, lastSyncedAt FROM device WHERE id = ? AND ownerId = ?",
-    deviceId,
-    ownerId,
-  );
   return {
     dashboard,
     startTemplate,
     device,
     lease,
-    unresolvedConflictCount: conflicts?.count ?? 0,
+    unresolvedConflictCount: await unresolvedConflictCount(db, ownerId),
   };
 }
 
@@ -786,22 +623,14 @@ export async function syncMutationsForOwner(
     badRequest("Mutation device does not match the sync device");
   }
   await ensureDevice(db, ownerId, data.deviceId, data.deviceName);
-  const results = [];
-  // ponytail: one operation per response bounds cumulative query cost; batch only with a measured query budget.
-  for (const mutation of data.mutations.slice(0, 1)) {
-    const result = await applyMutation(db, ownerId, mutation, data.deviceId);
-    results.push(result);
-    if (result.status !== "applied") break;
-  }
-  const conflicts = await first<{ count: number }>(
-    db,
-    `SELECT COUNT(*) AS count FROM sync_conflict
-     WHERE ownerId = ? AND status = 'unresolved'`,
-    ownerId,
-  );
+  // Process one operation per response to stay within the D1 query budget.
+  const [mutation] = data.mutations;
+  const results = mutation
+    ? [await applyMutation(db, ownerId, mutation, data.deviceId)]
+    : [];
   return {
     results,
-    unresolvedConflictCount: conflicts?.count ?? 0,
+    unresolvedConflictCount: await unresolvedConflictCount(db, ownerId),
     syncedAt: Date.now(),
   };
 }

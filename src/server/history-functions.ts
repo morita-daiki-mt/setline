@@ -1,5 +1,9 @@
 import { createServerFn } from "@tanstack/react-start";
+import { all, first } from "#/db/queries";
+import { notFound } from "#/server/http-errors";
+import { runtimeDb } from "#/server/runtime-db";
 import { ownerMiddleware } from "./authorization";
+import { DAY_MS, jstDayStart } from "./date-range";
 import {
   type GetHistoryInput,
   getHistoryDetailInputSchema,
@@ -37,47 +41,6 @@ type HistoryRow = {
   noteExcerpt: string | null;
 };
 
-async function runtimeDb() {
-  const { getRuntimeEnv } = await import("./runtime-env");
-  return getRuntimeEnv().DB;
-}
-
-function notFound(message: string): never {
-  throw new Response(message, { status: 404 });
-}
-
-async function all<T>(db: D1Database, query: string, ...params: unknown[]) {
-  const result = await db
-    .prepare(query)
-    .bind(...params)
-    .all<T>();
-  return result.results;
-}
-
-async function first<T>(db: D1Database, query: string, ...params: unknown[]) {
-  return db
-    .prepare(query)
-    .bind(...params)
-    .first<T>();
-}
-
-const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-function jstDayStart(value: string) {
-  const [year, month, day] = value.split("-").map(Number);
-  const utc = Date.UTC(year, month - 1, day);
-  const date = new Date(utc);
-  if (
-    date.getUTCFullYear() !== year ||
-    date.getUTCMonth() !== month - 1 ||
-    date.getUTCDate() !== day
-  ) {
-    throw new Response("Invalid history date", { status: 400 });
-  }
-  return utc - JST_OFFSET_MS;
-}
-
 export async function getHistoryForOwner(
   db: D1Database,
   ownerId: string,
@@ -93,11 +56,11 @@ export async function getHistoryForOwner(
 
   if (data.from) {
     conditions.push("ws.startedAt >= ?");
-    params.push(jstDayStart(data.from));
+    params.push(jstDayStart(data.from, "history"));
   }
   if (data.to) {
     conditions.push("ws.startedAt < ?");
-    params.push(jstDayStart(data.to) + DAY_MS);
+    params.push(jstDayStart(data.to, "history") + DAY_MS);
   }
   if (data.cycleId) {
     conditions.push("ws.cycleId = ?");

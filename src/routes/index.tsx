@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { NumberWheel, numberValues } from "#/components/number-wheel";
 import { WorkoutToday } from "#/components/workout";
 import { targetAfterExerciseChange, weightModes } from "#/domain/cycles";
+import type { Rpe } from "#/domain/workouts";
 import { unwrapServerResponse } from "#/lib/server-response";
 import {
   type CachedDashboard,
@@ -779,7 +780,7 @@ function CycleSetup({
                 weightKg: Number(target.weightKg),
                 rep: Number(target.rep),
                 targetRpe: target.targetRpe
-                  ? (Number(target.targetRpe) as 6 | 7 | 8 | 9 | 9.5 | 10)
+                  ? (Number(target.targetRpe) as Rpe)
                   : null,
               },
             };

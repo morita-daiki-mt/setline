@@ -17,6 +17,8 @@ GUIDEの執筆と推敲では、次の文章Skillを併用します。
 
 ## Guides
 
+- [M8 XLSX のセル読み取り](M8_XLSX_PARSER.md)
+
 - [M9 ローカル設定と公開用サンプル](M9_PUBLIC_FILES.md)
 - [M7 種目別の進捗](M7_EXERCISE_PROGRESS.md)
 - [M7 履歴一覧と詳細](M7_HISTORY_AND_ANALYTICS.md)

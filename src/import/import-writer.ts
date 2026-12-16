@@ -1,3 +1,5 @@
+import { all, first } from "../db/queries.ts";
+import { jsonFingerprint } from "../lib/json-fingerprint.ts";
 import type {
   ImportWarningCode,
   NormalizedExercise,
@@ -87,25 +89,6 @@ export class ImportWriterError extends Error {
   }
 }
 
-async function first<T>(db: D1Database, query: string, ...params: unknown[]) {
-  return db
-    .prepare(query)
-    .bind(...params)
-    .first<T>();
-}
-
-async function all<T>(db: D1Database, query: string, ...params: unknown[]) {
-  const result = await db
-    .prepare(query)
-    .bind(...params)
-    .all<T>();
-  return result.results;
-}
-
-function json(value: unknown) {
-  return JSON.stringify(value);
-}
-
 function entityId(runId: string, sourceKey: string) {
   return `import:${runId}:${sourceKey}`;
 }
@@ -133,7 +116,7 @@ function restSecondsIn(value: string | null) {
   return /分/.test(value ?? "") ? Math.round(number * 60) : Math.round(number);
 }
 
-async function referenceFingerprint(references: ImportReferences) {
+function referenceFingerprint(references: ImportReferences) {
   const payload = {
     cycleId: references.cycleId,
     days: Object.entries(references.days)
@@ -146,23 +129,7 @@ async function referenceFingerprint(references: ImportReferences) {
           .map(([slotKey, slot]) => ({ slotKey, ...slot })),
       })),
   };
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(JSON.stringify(payload)),
-  );
-  return [...new Uint8Array(digest)]
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-async function normalizedFingerprint(input: NormalizedImport) {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(JSON.stringify(input)),
-  );
-  return [...new Uint8Array(digest)]
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
+  return jsonFingerprint(payload);
 }
 
 function importedRecommendation(exercise: NormalizedExercise) {
@@ -170,8 +137,6 @@ function importedRecommendation(exercise: NormalizedExercise) {
     (set) => set.status === "completed",
   );
   const reps = exercise.sets.map((set) => set.rep ?? 0);
-  const leftReps = exercise.sets.map((set) => set.leftRep ?? 0);
-  const rightReps = exercise.sets.map((set) => set.rightRep ?? 0);
   const unilateral = exercise.sets.some(
     (set) => set.leftRep !== null || set.rightRep !== null,
   );
@@ -183,8 +148,10 @@ function importedRecommendation(exercise: NormalizedExercise) {
       firstCompleted?.leftRep ??
       0,
     reps,
-    leftReps: unilateral ? leftReps : null,
-    rightReps: unilateral ? rightReps : null,
+    leftReps: unilateral ? exercise.sets.map((set) => set.leftRep ?? 0) : null,
+    rightReps: unilateral
+      ? exercise.sets.map((set) => set.rightRep ?? 0)
+      : null,
     targetRpe: numberIn(exercise.recommendation.targetRpe),
     restSeconds: restSecondsIn(exercise.recommendation.rest),
     reasonCode: "no-comparable-history" as const,
@@ -428,7 +395,7 @@ async function validateReferences(
     ownerId,
     input.sourceHash,
     references.cycleId,
-    json(
+    JSON.stringify(
       input.sessions.map((session) => ({
         week: session.week,
         dayId: references.days[dayKey(session)]?.dayId,
@@ -479,8 +446,8 @@ function recordStatement(
       entityType,
       entityIdValue,
       sessionId,
-      json(sourceLocation),
-      json(provenance),
+      JSON.stringify(sourceLocation),
+      JSON.stringify(provenance),
     );
 }
 
@@ -646,7 +613,7 @@ async function insertSession(
           exerciseStatus(exercise),
           reference.exerciseSnapshot,
           reference.slotSnapshot,
-          json(importedRecommendation(exercise)),
+          JSON.stringify(importedRecommendation(exercise)),
         ),
       recordStatement(
         db,
@@ -759,63 +726,46 @@ export async function applyNormalizedImport({
   validateCounts(input);
   await validateReferences(db, ownerId, input, references);
   const targetFingerprint = await referenceFingerprint(references);
-  const inputFingerprint = await normalizedFingerprint(input);
+  const inputFingerprint = await jsonFingerprint(input);
 
   let run = await runForHash(db, ownerId, input.sourceHash);
-  if (run?.status === "completed") {
-    return {
-      runId: run.id,
-      status: "completed",
-      alreadyCompleted: true,
-      sessionCount: run.sessionCount,
-      exerciseCount: run.exerciseCount,
-      setCount: run.setCount,
-      techniqueCount: run.techniqueCount,
-    };
-  }
+  const matchesInput = (candidate: ExistingRun) =>
+    candidate.cycleId === references.cycleId &&
+    candidate.referenceFingerprint === targetFingerprint &&
+    candidate.normalizedFingerprint === inputFingerprint;
 
   if (!run) {
     const runId = crypto.randomUUID();
-    try {
-      await db
-        .prepare(
-          `INSERT INTO import_run
+    await db
+      .prepare(
+        `INSERT INTO import_run
             (id, ownerId, sourceHash, schemaVersion, status,
             cycleId, referenceFingerprint, normalizedFingerprint,
             sessionCount, exerciseCount, setCount, completedSetCount,
             missingSetCount, techniqueCount, warningSummary, createdAt)
-           VALUES (?, ?, ?, ?, 'processing', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .bind(
-          runId,
-          ownerId,
-          input.sourceHash,
-          input.schemaVersion,
-          references.cycleId,
-          targetFingerprint,
-          inputFingerprint,
-          input.counts.sessions,
-          input.counts.exercises,
-          input.counts.sets,
-          input.counts.completedSets,
-          input.counts.missingSets,
-          input.counts.techniques,
-          json(warningSummary(input)),
-          now,
-        )
-        .run();
-    } catch (error) {
-      if (
-        !(
-          error instanceof Error &&
-          /UNIQUE constraint failed/i.test(error.message)
-        )
-      ) {
-        throw error;
-      }
-    }
+           VALUES (?, ?, ?, ?, 'processing', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(ownerId, sourceHash) DO NOTHING`,
+      )
+      .bind(
+        runId,
+        ownerId,
+        input.sourceHash,
+        input.schemaVersion,
+        references.cycleId,
+        targetFingerprint,
+        inputFingerprint,
+        input.counts.sessions,
+        input.counts.exercises,
+        input.counts.sets,
+        input.counts.completedSets,
+        input.counts.missingSets,
+        input.counts.techniques,
+        JSON.stringify(warningSummary(input)),
+        now,
+      )
+      .run();
     run = await runForHash(db, ownerId, input.sourceHash);
-  } else if (run.status === "failed") {
+  } else if (run.status === "failed" && matchesInput(run)) {
     await db
       .prepare(
         `UPDATE import_run SET status = 'processing', completedAt = NULL
@@ -831,12 +781,7 @@ export async function applyNormalizedImport({
       "run-processing",
       "Import run could not be created",
     );
-  if (
-    run.status !== "completed" &&
-    (run.cycleId !== references.cycleId ||
-      run.referenceFingerprint !== targetFingerprint ||
-      run.normalizedFingerprint !== inputFingerprint)
-  ) {
+  if (run.status !== "completed" && !matchesInput(run)) {
     throw new ImportWriterError(
       "invalid-reference",
       "A failed import cannot resume with different references",

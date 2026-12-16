@@ -3,7 +3,8 @@ import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { useState } from "react";
 import { NumberWheel, numberValues } from "#/components/number-wheel";
 import { recordStatusLabels, statusLabels } from "#/components/workout-labels";
-import { skipReasons } from "#/domain/workouts";
+import { rpeValues, skipReasons } from "#/domain/workouts";
+import { formatDate, formatDuration } from "#/lib/history-format";
 import { unwrapServerResponse } from "#/lib/server-response";
 import {
   getHistoryDetail,
@@ -47,25 +48,12 @@ const historySleepValues = ["", ...numberValues(0, 24, 0.5)];
 const historyRepValues = ["", ...numberValues(0, 100, 1)];
 const historySleepScoreValues = ["", ...numberValues(1, 5, 1)];
 const historyFatigueValues = ["", ...numberValues(1, 10, 1)];
-const historyRpeValues = ["", "6", "7", "8", "9", "9.5", "10"];
+const historyRpeValues = ["", ...rpeValues.map(String)];
 
 type DraftSet = UpdateHistoryInput["sets"][number];
 type HistoryDetailData = NonNullable<
   Awaited<ReturnType<typeof getHistoryDetail>>
 >;
-
-function formatDate(timestamp: number) {
-  return new Intl.DateTimeFormat("ja-JP", {
-    dateStyle: "medium",
-    timeStyle: "short",
-    timeZone: "Asia/Tokyo",
-  }).format(timestamp);
-}
-
-function formatDuration(startedAt: number, endedAt: number | null) {
-  if (endedAt === null) return "未完了";
-  return `${Math.floor(Math.max(0, endedAt - startedAt) / 60000)}分`;
-}
 
 function valueOrMissing(value: number | null | undefined, suffix = "") {
   return value === null || value === undefined ? "未入力" : `${value}${suffix}`;

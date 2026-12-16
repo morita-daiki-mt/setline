@@ -6,6 +6,20 @@ import { defineConfig } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
 
 export default defineConfig({
+  environments: {
+    client: {
+      build: {
+        rolldownOptions: {
+          treeshake: {
+            // TanStack Start removes validators on the client. Their schema factories have no side effects.
+            moduleSideEffects: [
+              { test: /\/src\/server\/[^/]+-input\.ts$/, sideEffects: false },
+            ],
+          },
+        },
+      },
+    },
+  },
   server: {
     port: 3000,
     fs: {

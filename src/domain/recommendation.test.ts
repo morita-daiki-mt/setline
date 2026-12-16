@@ -417,6 +417,22 @@ describe("deterministic recommendation", () => {
     });
   });
 
+  it("keeps the initial rep target on both sides without comparable history", () => {
+    const result = recommendSet({
+      ...input([]),
+      weightMode: "unilateral",
+      currentRep: 7,
+    });
+    expect(result).toMatchObject({
+      reasonCode: "no-comparable-history",
+      rep: 7,
+      reps: [7, 7, 7],
+      leftReps: [7, 7, 7],
+      rightReps: [7, 7, 7],
+    });
+    expect(result.leftReps).not.toBe(result.rightReps);
+  });
+
   it("uses the lower side for unilateral judgment and keeps side targets", () => {
     const result = recommendSet({
       ...input([

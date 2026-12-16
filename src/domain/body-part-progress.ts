@@ -50,7 +50,6 @@ export function bodyPartGrowthSeries(
   const result = new Map<BodyPart, { date: string; value: number }[]>();
   const ordered = points
     .filter((point) => point.e1rmKg > 0 && Number.isFinite(point.e1rmKg))
-    .slice()
     .sort((left, right) => left.startedAt - right.startedAt);
 
   for (const point of ordered) {

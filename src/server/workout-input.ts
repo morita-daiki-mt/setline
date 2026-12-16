@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { skipReasons } from "#/domain/workouts";
+import { rpeValues, skipReasons } from "#/domain/workouts";
 
 const nullableWeight = z.number().min(0).max(1000).nullable().optional();
 const nullableRep = z.number().int().min(0).max(100).nullable().optional();
@@ -30,28 +30,22 @@ export const startWorkoutInputSchema = z.object({
     .default({ bodyWeightKg: null, sleep: null, fatigue: null }),
 });
 
+export const setRecordFields = {
+  weightKg: nullableWeight,
+  rep: nullableRep,
+  leftRep: nullableRep,
+  rightRep: nullableRep,
+  rpe: z.literal(rpeValues).nullable().optional(),
+  skipReason: skipReason.nullable().optional(),
+  skipNote: z.string().trim().max(1000).nullable().optional(),
+};
+
 export const recordSetInputSchema = z.object({
   sessionId: z.string().trim().min(1),
   setId: z.string().trim().min(1),
   expectedRevision: z.number().int().nonnegative().optional(),
   action: z.enum(["complete", "skip", "undo", "edit"]),
-  weightKg: nullableWeight,
-  rep: nullableRep,
-  leftRep: nullableRep,
-  rightRep: nullableRep,
-  rpe: z
-    .union([
-      z.literal(6),
-      z.literal(7),
-      z.literal(8),
-      z.literal(9),
-      z.literal(9.5),
-      z.literal(10),
-    ])
-    .nullable()
-    .optional(),
-  skipReason: skipReason.nullable().optional(),
-  skipNote: z.string().trim().max(1000).nullable().optional(),
+  ...setRecordFields,
 });
 
 export const updateWorkoutInputSchema = z.object({

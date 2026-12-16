@@ -8,10 +8,15 @@ import { useEffect, useMemo, useState } from "react";
 import { NumberWheel, numberValues } from "#/components/number-wheel";
 import { recordStatusLabels, statusLabels } from "#/components/workout-labels";
 import { recommendationReasonText } from "#/domain/recommendation";
-import { rpeValues, skipReasons } from "#/domain/workouts";
+import {
+  type Rpe,
+  rpeValues,
+  type SkipReason,
+  skipReasons,
+} from "#/domain/workouts";
 import { unwrapServerResponse } from "#/lib/server-response";
 import { type CachedDashboard, getDeviceIdentity } from "#/offline/indexed-db";
-import { queueAndFlush, startOfflineWorkout } from "#/offline/sync";
+import { queueWorkoutChange, startOfflineWorkout } from "#/offline/sync";
 import { getOfflineBootstrap } from "#/server/offline-functions";
 
 type Dashboard = CachedDashboard;
@@ -28,12 +33,21 @@ const skipLabels = {
   equipment: "器具都合",
   other: "その他",
 } as const;
-const repOptions = Array.from({ length: 101 }, (_, value) => value);
-const repValues = repOptions.map(String);
+const repValues = numberValues(0, 100, 1);
+const skipOptions = skipReasons.map((reason) => (
+  <option key={reason} value={reason}>
+    {skipLabels[reason]}
+  </option>
+));
 const bodyWeightValues = numberValues(30, 200, 0.5);
 const sleepHourValues = numberValues(0, 24, 0.5);
 const fatigueValues = numberValues(1, 10, 1);
 const rpeOptions = rpeValues.map(String);
+
+function timerLabel(seconds: number, minuteDigits = 1) {
+  const minutes = String(Math.floor(seconds / 60)).padStart(minuteDigits, "0");
+  return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+}
 
 function SetTarget({
   exercise,
@@ -207,6 +221,44 @@ function WorkoutStart({
     ).startTemplate;
   }
 
+  function daySelect(layout: "mobile" | "desktop") {
+    return (
+      <label
+        className={
+          layout === "mobile"
+            ? "mt-4 flex items-center gap-4 text-sm"
+            : "mt-2 grid gap-2 text-sm"
+        }
+      >
+        {layout === "mobile" ? (
+          <span className="shrink-0 text-[var(--muted)]">
+            DAY / W{cycle.currentWeek}
+          </span>
+        ) : (
+          "開始するDay"
+        )}
+        <select
+          className={inputClass}
+          value={dayId}
+          disabled={loadingMenu || saving || !dayId}
+          onChange={(event) => {
+            setError("");
+            setDayId(event.target.value);
+          }}
+        >
+          {availableDays.map((day) => (
+            <option key={day.id} value={day.id}>
+              {day.name}
+              {layout === "desktop" && day.id === cycle.suggestedDayId
+                ? "（おすすめ）"
+                : ""}
+            </option>
+          ))}
+        </select>
+      </label>
+    );
+  }
+
   const preview = !dayId ? (
     <p className="mt-4 text-center text-sm text-[var(--muted)]">
       今週の未実施のDAYはありません。
@@ -361,26 +413,7 @@ function WorkoutStart({
             W{cycle.currentWeek} / {cycle.weeks}
           </span>
         </header>
-        <label className="mt-4 flex items-center gap-4 text-sm">
-          <span className="shrink-0 text-[var(--muted)]">
-            DAY / W{cycle.currentWeek}
-          </span>
-          <select
-            className={inputClass}
-            value={dayId}
-            disabled={loadingMenu || saving || !dayId}
-            onChange={(event) => {
-              setError("");
-              setDayId(event.target.value);
-            }}
-          >
-            {availableDays.map((day) => (
-              <option key={day.id} value={day.id}>
-                {day.name}
-              </option>
-            ))}
-          </select>
-        </label>
+        {daySelect("mobile")}
         {preview}
         <button
           className="sp-timer-ring sp-timer-start"
@@ -454,25 +487,7 @@ function WorkoutStart({
         </header>
         <section className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5">
           <p className="text-sm text-[var(--muted)]">次のDay</p>
-          <label className="mt-2 grid gap-2 text-sm">
-            開始するDay
-            <select
-              className={inputClass}
-              value={dayId}
-              disabled={loadingMenu || saving || !dayId}
-              onChange={(event) => {
-                setError("");
-                setDayId(event.target.value);
-              }}
-            >
-              {availableDays.map((day) => (
-                <option key={day.id} value={day.id}>
-                  {day.name}
-                  {day.id === cycle.suggestedDayId ? "（おすすめ）" : ""}
-                </option>
-              ))}
-            </select>
-          </label>
+          {daySelect("desktop")}
           {preview}
           <details className="mt-4">
             <summary className="min-h-11 cursor-pointer py-2 text-sm">
@@ -572,21 +587,9 @@ function RecentSession({
   async function change() {
     setError("");
     try {
-      const identity = await getDeviceIdentity();
-      if (!identity) throw new Error("Offline storage is unavailable");
-      await queueAndFlush({
-        clientMutationId: crypto.randomUUID(),
-        deviceId: identity.id,
-        entityType: "workout",
-        entityId: session.id,
-        operation: "update-workout",
-        baseRevision: session.revision,
-        occurredAt: new Date().toISOString(),
-        payload: {
-          sessionId: session.id,
-          action: session.status === "cancelled" ? "restore" : "cancel",
-          note: session.status === "cancelled" ? null : reason,
-        },
+      await queueWorkoutChange(session, {
+        action: session.status === "cancelled" ? "restore" : "cancel",
+        note: session.status === "cancelled" ? null : reason,
       });
       onChanged();
     } catch {
@@ -850,7 +853,7 @@ function MobileWorkoutSession({
   );
   const elapsed =
     startedAt === null ? 0 : Math.max(0, Math.floor((now - startedAt) / 1000));
-  const timerText = `${String(Math.floor(elapsed / 60)).padStart(2, "0")}:${String(elapsed % 60).padStart(2, "0")}`;
+  const timerText = timerLabel(elapsed, 2);
 
   function startSet() {
     const start = Date.now();
@@ -1234,8 +1237,7 @@ function SetEditor({
         0,
     ),
   );
-  const [skipReason, setSkipReason] =
-    useState<(typeof skipReasons)[number]>("time");
+  const [skipReason, setSkipReason] = useState<SkipReason>("time");
   const [skipNote, setSkipNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -1267,28 +1269,16 @@ function SetEditor({
     setBusy(true);
     setError("");
     try {
-      const identity = await getDeviceIdentity();
-      if (!identity) throw new Error("Offline storage is unavailable");
-      await queueAndFlush({
-        clientMutationId: crypto.randomUUID(),
-        deviceId: identity.id,
-        entityType: "set",
-        entityId: set.id,
-        operation: "record-set",
-        baseRevision: workout.revision,
-        occurredAt: new Date().toISOString(),
-        payload: {
-          sessionId: workout.id,
-          setId: set.id,
-          action,
-          weightKg: Number(weight),
-          rep: unilateral ? null : Number(rep),
-          leftRep: unilateral ? Number(leftRep) : null,
-          rightRep: unilateral ? Number(rightRep) : null,
-          rpe: (rpe ?? null) as 6 | 7 | 8 | 9 | 9.5 | 10 | null,
-          skipReason: action === "skip" ? skipReason : null,
-          skipNote: action === "skip" ? skipNote || null : null,
-        },
+      await queueWorkoutChange(workout, {
+        setId: set.id,
+        action,
+        weightKg: Number(weight),
+        rep: unilateral ? null : Number(rep),
+        leftRep: unilateral ? Number(leftRep) : null,
+        rightRep: unilateral ? Number(rightRep) : null,
+        rpe: (rpe ?? null) as Rpe | null,
+        skipReason: action === "skip" ? skipReason : null,
+        skipNote: action === "skip" ? skipNote || null : null,
       });
       await onChanged();
     } catch {
@@ -1350,6 +1340,39 @@ function SetEditor({
       </div>
     );
   }
+
+  const missingSkipNote = skipReason === "other" && !skipNote.trim();
+  const skipLabelClass = mobile ? "mt-3 grid gap-1" : "grid gap-1 text-sm";
+  const skipFields = (
+    <>
+      <label className={skipLabelClass}>
+        {mobile ? "理由" : "スキップ理由"}
+        <select
+          className={inputClass}
+          value={skipReason}
+          onChange={(event) =>
+            setSkipReason(event.target.value as typeof skipReason)
+          }
+        >
+          {skipOptions}
+        </select>
+      </label>
+      <label className={skipLabelClass}>
+        メモ{skipReason === "other" ? "（必須）" : "（任意）"}
+        <input
+          className={inputClass}
+          value={skipNote}
+          onChange={(event) => setSkipNote(event.target.value)}
+        />
+      </label>
+    </>
+  );
+  const painWarning =
+    skipReason === "pain" ? (
+      <p className="mt-2 text-sm text-[var(--warning)]">
+        痛みが続く場合は無理に再開せず、必要に応じて専門家へ相談してください。
+      </p>
+    ) : null;
 
   if (mobile) {
     const finishLabel = !work
@@ -1519,43 +1542,16 @@ function SetEditor({
           <summary className="min-h-11 cursor-pointer py-3">
             このセットをスキップ
           </summary>
-          <label className="mt-3 grid gap-1">
-            理由
-            <select
-              className={inputClass}
-              value={skipReason}
-              onChange={(event) =>
-                setSkipReason(event.target.value as typeof skipReason)
-              }
-            >
-              {skipReasons.map((reason) => (
-                <option key={reason} value={reason}>
-                  {skipLabels[reason]}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="mt-3 grid gap-1">
-            メモ{skipReason === "other" ? "（必須）" : "（任意）"}
-            <input
-              className={inputClass}
-              value={skipNote}
-              onChange={(event) => setSkipNote(event.target.value)}
-            />
-          </label>
+          {skipFields}
           <button
             className="mt-3 min-h-11 rounded-xl border border-[var(--border)] px-4"
             type="button"
-            disabled={skipReason === "other" && !skipNote.trim()}
+            disabled={missingSkipNote}
             onClick={() => save("skip")}
           >
             スキップ
           </button>
-          {skipReason === "pain" ? (
-            <p className="mt-2 text-[var(--warning)]">
-              痛みが続く場合は無理に再開せず、必要に応じて専門家へ相談してください。
-            </p>
-          ) : null}
+          {painWarning}
         </details>
         {error ? (
           <p className="mt-3 text-sm text-[var(--danger)]" role="alert">
@@ -1655,44 +1651,17 @@ function SetEditor({
         </Button>
       )}
       <div className="mt-4 grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
-        <label className="grid gap-1 text-sm">
-          スキップ理由
-          <select
-            className={inputClass}
-            value={skipReason}
-            onChange={(event) =>
-              setSkipReason(event.target.value as typeof skipReason)
-            }
-          >
-            {skipReasons.map((reason) => (
-              <option key={reason} value={reason}>
-                {skipLabels[reason]}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="grid gap-1 text-sm">
-          メモ{skipReason === "other" ? "（必須）" : "（任意）"}
-          <input
-            className={inputClass}
-            value={skipNote}
-            onChange={(event) => setSkipNote(event.target.value)}
-          />
-        </label>
+        {skipFields}
         <Button
           className="self-end"
           variant="secondary"
-          isDisabled={skipReason === "other" && !skipNote.trim()}
+          isDisabled={missingSkipNote}
           onPress={() => save("skip")}
         >
           スキップ
         </Button>
       </div>
-      {skipReason === "pain" ? (
-        <p className="mt-2 text-sm text-[var(--warning)]">
-          痛みが続く場合は無理に再開せず、必要に応じて専門家へ相談してください。
-        </p>
-      ) : null}
+      {painWarning}
       {error ? (
         <p className="mt-2 text-sm text-[var(--danger)]" role="alert">
           {error}
@@ -1749,18 +1718,7 @@ function RestTimer({
   ) {
     setError("");
     try {
-      const identity = await getDeviceIdentity();
-      if (!identity) throw new Error("Offline storage is unavailable");
-      await queueAndFlush({
-        clientMutationId: crypto.randomUUID(),
-        deviceId: identity.id,
-        entityType: "workout",
-        entityId: workout.id,
-        operation: "update-workout",
-        baseRevision: workout.revision,
-        occurredAt: new Date().toISOString(),
-        payload: { sessionId: workout.id, action, restDeltaSeconds },
-      });
+      await queueWorkoutChange(workout, { action, restDeltaSeconds });
       onChanged(action);
     } catch {
       setError(
@@ -1786,7 +1744,7 @@ function RestTimer({
             <p className="text-sm text-[var(--muted)]">
               {seconds > 0 && next
                 ? `次はセット ${next.set.orderIndex + 1}`
-                : `${Math.floor(elapsedSeconds / 60)}:${String(elapsedSeconds % 60).padStart(2, "0")} 経過`}
+                : `${timerLabel(elapsedSeconds)} 経過`}
             </p>
           </div>
           <button
@@ -1799,11 +1757,7 @@ function RestTimer({
             aria-label={`休憩残り ${seconds}秒。${editingResult ? "結果を保存してください" : "タップして次のセットへ"}`}
             onClick={() => change("end-rest")}
           >
-            <span>
-              {seconds === 0
-                ? "START"
-                : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`}
-            </span>
+            <span>{seconds === 0 ? "START" : timerLabel(seconds)}</span>
             {next ? (
               <SetTarget exercise={next.exercise} set={next.set} />
             ) : null}
@@ -1840,9 +1794,7 @@ function RestTimer({
             <p className="flex items-center gap-2">
               <IconClock aria-hidden="true" size={20} /> REST{" "}
               <span className="text-2xl font-semibold" aria-hidden="true">
-                {seconds > 0
-                  ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`
-                  : "休憩終了"}
+                {seconds > 0 ? timerLabel(seconds) : "休憩終了"}
               </span>
               {seconds === 0 ? (
                 <output className="sr-only">休憩終了</output>
@@ -1915,7 +1867,7 @@ function WorkoutActions({
   const sets = workout.exercises.flatMap((exercise) => exercise.sets);
   const allDone = sets.every((set) => set.status !== "pending");
   const [saving, setSaving] = useState(false);
-  const [reason, setReason] = useState<(typeof skipReasons)[number]>("time");
+  const [reason, setReason] = useState<SkipReason>("time");
   const [quickReview, setQuickReview] = useState("");
   const [note, setNote] = useState("");
   const [cancelReason, setCancelReason] = useState("");
@@ -1927,23 +1879,11 @@ function WorkoutActions({
     setSaving(true);
     setError("");
     try {
-      const identity = await getDeviceIdentity();
-      if (!identity) throw new Error("Offline storage is unavailable");
-      await queueAndFlush({
-        clientMutationId: crypto.randomUUID(),
-        deviceId: identity.id,
-        entityType: "workout",
-        entityId: workout.id,
-        operation: "update-workout",
-        baseRevision: workout.revision,
-        occurredAt: new Date().toISOString(),
-        payload: {
-          sessionId: workout.id,
-          action,
-          reason: action === "partial" ? reason : null,
-          quickReview: quickReview || null,
-          note: action === "cancel" ? cancelReason : note || null,
-        },
+      await queueWorkoutChange(workout, {
+        action,
+        reason: action === "partial" ? reason : null,
+        quickReview: quickReview || null,
+        note: action === "cancel" ? cancelReason : note || null,
       });
       if (mobileFinish && action === "complete") {
         window.sessionStorage.setItem("setline-just-completed", workout.id);
@@ -2017,11 +1957,7 @@ function WorkoutActions({
                   setReason(event.target.value as typeof reason)
                 }
               >
-                {skipReasons.map((item) => (
-                  <option key={item} value={item}>
-                    {skipLabels[item]}
-                  </option>
-                ))}
+                {skipOptions}
               </select>
               <Button variant="secondary" onPress={() => act("partial")}>
                 部分完了

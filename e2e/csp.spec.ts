@@ -67,7 +67,7 @@ test("uses a fresh SSR nonce and blocks injected inline scripts", async ({
   expect((await signIn).method()).toBe("POST");
 });
 
-test("keeps the offline shell free of inline scripts and nonces", async ({
+test("keeps the offline shell free of inline scripts and nonces with an entry under 500 kB", async ({
   request,
 }) => {
   test.skip(
@@ -85,7 +85,10 @@ test("keeps the offline shell free of inline scripts and nonces", async ({
   const entry = html.match(/<script type="module" src="([^"]+)"/)?.[1];
   const stylesheet = html.match(/<link rel="stylesheet" href="([^"]+)"/)?.[1];
   if (!entry || !stylesheet) throw new Error("Missing offline assets");
-  expect(await (await request.get(entry)).text()).toContain(stylesheet);
+  const script = await request.get(entry);
+  expect(script.ok()).toBe(true);
+  expect((await script.body()).byteLength).toBeLessThan(500_000);
+  expect(await script.text()).toContain(stylesheet);
   expect(html).toMatch(
     /<script type="module" src="\/assets\/[^"]+"><\/script>/,
   );

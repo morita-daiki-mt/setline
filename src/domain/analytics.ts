@@ -40,7 +40,6 @@ export type AnalyticsPoint = {
   pain: boolean;
 };
 
-export type E1rmPoint = AnalyticsPoint & { e1rmKg: number };
 export type RepPrPoint = AnalyticsPoint & {
   isPr: boolean;
   isBaseline: boolean;
@@ -51,12 +50,6 @@ type OverlaySeriesPoint = Pick<
   OverlayPoint,
   "id" | "cycleId" | "slotId" | "x" | "startedAt"
 >;
-export type BodyWeightPoint = {
-  id: string;
-  sessionId: string;
-  startedAt: number;
-  weightKg: number;
-};
 
 function numberOrNull(value: number | null | undefined) {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
@@ -139,31 +132,30 @@ export function e1rmKg(weightKg: number, rep: number) {
   return rep === 1 ? weightKg : weightKg * (1 + rep / 30);
 }
 
-export function analyticsSets(sets: readonly AnalyticsSet[]) {
-  return sets.filter(isNormalWorkSet).slice().sort(compareChronological);
+function representativeSets(
+  sets: readonly AnalyticsSet[],
+  groupKey: (set: AnalyticsSet) => string,
+) {
+  const best = new Map<string, AnalyticsSet>();
+  for (const set of sets) {
+    const key = groupKey(set);
+    const current = best.get(key);
+    if (!current || compareRepresentative(set, current) < 0) {
+      best.set(key, set);
+    }
+  }
+  return [...best.values()];
 }
 
 function representativePoints(sets: readonly AnalyticsSet[]) {
-  const bySession = new Map<string, AnalyticsSet>();
-  for (const set of sets) {
-    const key = `${set.sessionId}:${set.exerciseId}`;
-    const current = bySession.get(key);
-    if (!current || compareRepresentative(set, current) < 0) {
-      bySession.set(key, set);
-    }
-  }
-  return [...bySession.values()]
+  return representativeSets(sets, (set) => `${set.sessionId}:${set.exerciseId}`)
     .sort(compareChronological)
     .map(toPoint)
     .filter((point): point is AnalyticsPoint => point !== null);
 }
 
-export function weightRepPoints(sets: readonly AnalyticsSet[]) {
-  return representativePoints(analyticsSets(sets));
-}
-
-export function e1rmPoints(sets: readonly AnalyticsSet[]) {
-  return weightRepPoints(sets).flatMap((point) => {
+function e1rmPoints(points: readonly AnalyticsPoint[]) {
+  return points.flatMap((point) => {
     if (
       point.weightMode !== "external" &&
       point.weightMode !== "barbell-total"
@@ -175,12 +167,11 @@ export function e1rmPoints(sets: readonly AnalyticsSet[]) {
   });
 }
 
-export function repPrPoints(
-  currentSets: readonly AnalyticsSet[],
+function repPrPoints(
+  current: readonly AnalyticsSet[],
   priorSets: readonly AnalyticsSet[] = [],
 ) {
-  const current = analyticsSets(currentSets);
-  const all = [...analyticsSets(priorSets), ...current].sort(
+  const all = [...priorSets.filter(isNormalWorkSet), ...current].sort(
     compareChronological,
   );
   const maximum = new Map<string, number>();
@@ -199,24 +190,19 @@ export function repPrPoints(
   return points;
 }
 
-export function sameRpePoints(sets: readonly AnalyticsSet[]) {
-  return analyticsSets(sets).flatMap((set) => {
+function sameRpePoints(sets: readonly AnalyticsSet[]): SameRpePoint[] {
+  return sets.flatMap((set) => {
     const point = toPoint(set);
     return point && point.rpe !== null ? [{ ...point, rpe: point.rpe }] : [];
-  }) as SameRpePoint[];
+  });
 }
 
-export function cycleOverlayPoints(sets: readonly AnalyticsSet[]) {
-  const filtered = analyticsSets(sets);
-  const byPosition = new Map<string, AnalyticsSet>();
-  for (const set of filtered) {
-    const key = `${set.exerciseId}:${set.slotId}:${set.cycleId}:${set.week}:${set.dayOrderIndex}`;
-    const current = byPosition.get(key);
-    if (!current || compareRepresentative(set, current) < 0) {
-      byPosition.set(key, set);
-    }
-  }
-  return [...byPosition.values()]
+function cycleOverlayPoints(sets: readonly AnalyticsSet[]) {
+  return representativeSets(
+    sets,
+    (set) =>
+      `${set.exerciseId}:${set.slotId}:${set.cycleId}:${set.week}:${set.dayOrderIndex}`,
+  )
     .sort(
       (left, right) =>
         left.cycleId.localeCompare(right.cycleId) ||
@@ -259,7 +245,6 @@ export function overlaySeriesSegments<T extends OverlaySeriesPoint>(
     });
     const seriesPoints = points
       .filter((point) => point.cycleId === cycleId && point.slotId === slotId)
-      .slice()
       .sort(
         (left, right) =>
           expectedXValues.indexOf(left.x) - expectedXValues.indexOf(right.x) ||
@@ -299,7 +284,6 @@ export function bodyWeightPoints(
 ) {
   return records
     .filter((record) => record.bodyWeightGrams !== null)
-    .slice()
     .sort(
       (left, right) =>
         left.startedAt - right.startedAt || left.id.localeCompare(right.id),
@@ -317,12 +301,14 @@ export function buildAnalytics(
   priorSets: readonly AnalyticsSet[] = [],
   bodyWeights: Parameters<typeof bodyWeightPoints>[0] = [],
 ) {
+  const current = sets.filter(isNormalWorkSet).sort(compareChronological);
+  const weightRep = representativePoints(current);
   return {
-    weightRep: weightRepPoints(sets),
-    e1rm: e1rmPoints(sets),
-    repPr: repPrPoints(sets, priorSets),
-    sameRpe: sameRpePoints(sets),
-    overlay: cycleOverlayPoints(sets),
+    weightRep,
+    e1rm: e1rmPoints(weightRep),
+    repPr: repPrPoints(current, priorSets),
+    sameRpe: sameRpePoints(current),
+    overlay: cycleOverlayPoints(current),
     bodyWeight: bodyWeightPoints(bodyWeights),
   };
 }

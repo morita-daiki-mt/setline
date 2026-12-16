@@ -1,20 +1,17 @@
 import { createServerFn } from "@tanstack/react-start";
+import { all, first } from "#/db/queries";
+import type { SelectionSnapshot, WeightMode } from "#/domain/cycles";
 import {
-  type SlotSnapshot,
-  slotForWeek,
-  type WeightMode,
-} from "#/domain/cycles";
-import {
-  type HistoricalSet,
   MAX_RECOMMENDATION_WEIGHT_GRAMS,
   type RecommendationSnapshot,
-  recommendSet,
 } from "#/domain/recommendation";
 import {
   isWorkoutComplete,
   nextDayOrder,
   type SetStatus,
 } from "#/domain/workouts";
+import { badRequest, conflict, notFound } from "#/server/http-errors";
+import { runtimeDb } from "#/server/runtime-db";
 import { ownerMiddleware } from "./authorization";
 import { kgToGrams } from "./cycle-input";
 import type { UpdateHistoryInput } from "./history-input";
@@ -24,6 +21,7 @@ import {
   type UpdateWorkoutInput,
   workoutDashboardInputSchema,
 } from "./workout-input";
+import { loadWorkoutSource } from "./workout-source";
 
 type SessionStatus =
   | "in-progress"
@@ -89,23 +87,6 @@ async function commitWorkoutBatch(
   const results = await db.batch(statements);
   return sync ? results.slice(1) : results;
 }
-
-export type SelectionSnapshot = {
-  exercise: {
-    id: string;
-    name: string;
-    weightMode: WeightMode;
-    unit: "kg";
-    minIncrementGrams: number;
-    note: string | null;
-    referenceUrl: string | null;
-  };
-  slot: SlotSnapshot;
-  rule: {
-    excludeFromProgression: boolean;
-  } | null;
-  day: { id: string; name: string; orderIndex: number };
-};
 
 type SessionRow = {
   id: string;
@@ -187,117 +168,8 @@ type TechniqueRow = {
   note: string | null;
 };
 
-type HistoryRow = HistoricalSet & {
-  sessionStatus: SessionStatus;
-  sessionEndedAt: number | null;
-};
-
-async function runtimeDb() {
-  const { getRuntimeEnv } = await import("./runtime-env");
-  return getRuntimeEnv().DB;
-}
-
-function badRequest(message: string): never {
-  throw new Response(message, { status: 400 });
-}
-
-function notFound(message: string): never {
-  throw new Response(message, { status: 404 });
-}
-
-function conflict(message: string): never {
-  throw new Response(message, { status: 409 });
-}
-
-async function all<T>(db: D1Database, query: string, ...params: unknown[]) {
-  const result = await db
-    .prepare(query)
-    .bind(...params)
-    .all<T>();
-  return result.results;
-}
-
-async function first<T>(db: D1Database, query: string, ...params: unknown[]) {
-  return db
-    .prepare(query)
-    .bind(...params)
-    .first<T>();
-}
-
 function parseSnapshot<T>(value: string): T {
   return JSON.parse(value) as T;
-}
-
-type WorkoutSourceSelection = {
-  slotId: string;
-  exerciseId: string;
-  snapshot: string;
-  targetWeek: number | null;
-  weightGrams: number | null;
-  rep: number | null;
-  targetRpe: number | null;
-};
-
-export async function createWorkoutSourceFingerprint({
-  cycleId,
-  programId,
-  week,
-  dayId,
-  selections,
-  history,
-}: {
-  cycleId: string;
-  programId: string;
-  week: number;
-  dayId: string;
-  selections: readonly WorkoutSourceSelection[];
-  history: readonly HistoricalSet[];
-}) {
-  const payload = {
-    cycleId,
-    programId,
-    week,
-    dayId,
-    selections: selections.map((selection) => ({
-      slotId: selection.slotId,
-      exerciseId: selection.exerciseId,
-      snapshot: selection.snapshot,
-      targetWeek: selection.targetWeek,
-      weightGrams: selection.weightGrams,
-      rep: selection.rep,
-      targetRpe: selection.targetRpe,
-    })),
-    history: history.map((set) => ({
-      id: set.id,
-      sessionId: set.sessionId ?? null,
-      ownerId: set.ownerId ?? null,
-      sessionRevision: set.sessionRevision ?? null,
-      exerciseId: set.exerciseId ?? null,
-      slotId: set.slotId ?? null,
-      sessionStatus: set.sessionStatus ?? null,
-      status: set.status ?? null,
-      kind: set.kind ?? null,
-      orderIndex: set.orderIndex ?? null,
-      actualWeightGrams: set.actualWeightGrams ?? null,
-      actualRep: set.actualRep ?? null,
-      leftRep: set.leftRep ?? null,
-      rightRep: set.rightRep ?? null,
-      rpe: set.rpe ?? null,
-      completedAt: set.completedAt ?? null,
-      sessionStartedAt: set.sessionStartedAt ?? null,
-      sessionEndedAt: set.sessionEndedAt ?? null,
-      excludeFromProgression: set.excludeFromProgression ?? null,
-      sessionPainStop: set.sessionPainStop ?? null,
-      sessionTerminal: set.sessionTerminal ?? null,
-    })),
-  };
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(JSON.stringify(payload)),
-  );
-  return [...new Uint8Array(digest)]
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
 }
 
 async function ownedSession(
@@ -385,35 +257,35 @@ export async function loadWorkout(
      WHERE se.sessionId = ? ORDER BY tl.id`,
     session.id,
   );
-  const loadedExercises = [];
-  for (const exercise of exercises) {
-    loadedExercises.push({
-      id: exercise.id,
-      slotId: exercise.slotId,
-      exerciseId: exercise.exerciseId,
-      orderIndex: exercise.orderIndex,
-      status: exercise.status,
-      exercise: parseSnapshot<SelectionSnapshot["exercise"]>(
-        exercise.exerciseSnapshot,
-      ),
-      slot: parseSnapshot<SelectionSnapshot["slot"]>(exercise.slotSnapshot),
-      recommendation: parseSnapshot<RecommendationSnapshot>(
-        exercise.recommendationSnapshot,
-      ),
-      sets: sets
-        .filter((set) => set.sessionExerciseId === exercise.id)
-        .map((set) => ({
-          ...set,
-          provenance: parseImportProvenance(recordByEntityId.get(set.id)),
-        })),
-      techniques: techniques
-        .filter((technique) => technique.sessionExerciseId === exercise.id)
-        .map(({ sessionExerciseId: _, ...technique }) => ({
-          ...technique,
-          provenance: parseImportProvenance(recordByEntityId.get(technique.id)),
-        })),
-    });
-  }
+  const setsByExercise = Map.groupBy(sets, (set) => set.sessionExerciseId);
+  const techniquesByExercise = Map.groupBy(
+    techniques,
+    (technique) => technique.sessionExerciseId,
+  );
+  const loadedExercises = exercises.map((exercise) => ({
+    id: exercise.id,
+    slotId: exercise.slotId,
+    exerciseId: exercise.exerciseId,
+    orderIndex: exercise.orderIndex,
+    status: exercise.status,
+    exercise: parseSnapshot<SelectionSnapshot["exercise"]>(
+      exercise.exerciseSnapshot,
+    ),
+    slot: parseSnapshot<SelectionSnapshot["slot"]>(exercise.slotSnapshot),
+    recommendation: parseSnapshot<RecommendationSnapshot>(
+      exercise.recommendationSnapshot,
+    ),
+    sets: (setsByExercise.get(exercise.id) ?? []).map((set) => ({
+      ...set,
+      provenance: parseImportProvenance(recordByEntityId.get(set.id)),
+    })),
+    techniques: (techniquesByExercise.get(exercise.id) ?? []).map(
+      ({ sessionExerciseId: _, ...technique }) => ({
+        ...technique,
+        provenance: parseImportProvenance(recordByEntityId.get(technique.id)),
+      }),
+    ),
+  }));
   const review = await first<{
     quickReview: string | null;
     note: string | null;
@@ -562,124 +434,38 @@ export async function startWorkoutForOwner(
   );
   if (completed) conflict("The selected day is already completed");
 
-  const selections = await all<{
-    selectionRowId: string;
-    slotId: string;
-    exerciseId: string;
-    snapshot: string;
-    targetWeek: number | null;
-    weightGrams: number | null;
-    rep: number | null;
-    targetRpe: number | null;
-  }>(
-    db,
-    `SELECT css.id AS selectionRowId, css.slotId, css.exerciseId,
-            css.snapshot, ct.week AS targetWeek,
-            ct.weightGrams, ct.rep, ct.targetRpe
-     FROM cycle_slot_selection css
-     JOIN exercise_slot es ON es.id = css.slotId
-     LEFT JOIN cycle_target ct ON ct.cycleId = css.cycleId
-       AND ct.slotId = css.slotId
-       AND ct.approved = 1
-       AND ct.week = (
-         SELECT MAX(candidate.week) FROM cycle_target candidate
-         WHERE candidate.cycleId = css.cycleId
-           AND candidate.slotId = css.slotId
-           AND candidate.approved = 1
-           AND candidate.week IN (?, 1)
-       )
-     WHERE css.cycleId = ? AND es.dayId = ?
-     ORDER BY es.orderIndex`,
-    cycle.currentWeek,
-    cycle.id,
-    day.id,
-  );
-  if (selections.length === 0) badRequest("The selected day has no exercises");
+  const source = await loadWorkoutSource(db, ownerId, cycle, day.id);
+  if (source.error !== undefined) badRequest(source.error);
+  const { selections, exerciseIds, slotIds, comparableHistory } = source;
   const selectionRowIds = selections
     .map((selection) => selection.selectionRowId)
     .sort()
     .join(",");
-  if (
-    selections.some(
-      (selection) =>
-        selection.targetWeek === null ||
-        selection.weightGrams === null ||
-        selection.rep === null,
-    )
-  ) {
-    badRequest("The selected day has no approved target");
-  }
-
-  const exerciseIds = [
-    ...new Set(selections.map((selection) => selection.exerciseId)),
-  ];
-  const slotIds = [...new Set(selections.map((selection) => selection.slotId))];
-  const comparableHistory = await all<HistoryRow>(
-    db,
-    `SELECT sl.id, ws.id AS sessionId, ws.ownerId, se.exerciseId, se.slotId,
-            ws.status AS sessionStatus, ws.startedAt AS sessionStartedAt,
-            ws.revision AS sessionRevision,
-            ws.endedAt AS sessionEndedAt,
-            sl.kind, sl.status, sl.orderIndex, sl.actualWeightGrams, sl.actualRep,
-            sl.leftRep, sl.rightRep, sl.rpe, sl.completedAt,
-            CASE WHEN ws.status = 'partially-completed' AND EXISTS (
-              SELECT 1 FROM set_log pain
-              JOIN session_exercise stopped
-                ON stopped.id = pain.sessionExerciseId
-              WHERE stopped.sessionId = ws.id
-                AND pain.status = 'skipped' AND pain.skipReason = 'pain'
-            ) THEN 1 ELSE 0 END AS sessionPainStop,
-            COALESCE(
-              json_extract(se.slotSnapshot, '$.rule.excludeFromProgression'),
-              json_extract(css.snapshot, '$.rule.excludeFromProgression')
-            ) AS excludeFromProgression
-     FROM set_log sl
-     JOIN session_exercise se ON se.id = sl.sessionExerciseId
-     JOIN workout_session ws ON ws.id = se.sessionId
-     LEFT JOIN cycle_slot_selection css
-       ON css.cycleId = ws.cycleId AND css.slotId = se.slotId
-     WHERE ws.ownerId = ?
-       AND ws.status IN ('completed', 'partially-completed')
-       AND sl.status IN ('completed', 'skipped', 'missing')
-       AND sl.kind = 'work'
-       AND se.exerciseId IN (${exerciseIds.map(() => "?").join(", ")})
-       AND se.slotId IN (${slotIds.map(() => "?").join(", ")})
-     ORDER BY COALESCE(ws.endedAt, ws.startedAt) DESC, ws.id DESC,
-              sl.orderIndex DESC, sl.id DESC`,
-    ownerId,
-    ...exerciseIds,
-    ...slotIds,
-  );
-
+  let historyGuard = "";
+  let historyParams: string[] = [];
   if (data.sourceFingerprint) {
-    const currentFingerprint = await createWorkoutSourceFingerprint({
-      cycleId: cycle.id,
-      programId: cycle.programId,
-      week: cycle.currentWeek,
-      dayId: day.id,
-      selections,
-      history: comparableHistory,
-    });
-    if (currentFingerprint !== data.sourceFingerprint) {
+    if ((await source.fingerprint()) !== data.sourceFingerprint) {
       conflict("The workout proposal has changed");
     }
-  }
 
-  const historyRevisionGuard = JSON.stringify(
-    [
-      ...new Map(
-        comparableHistory.flatMap((set) =>
-          set.sessionId && set.sessionRevision !== undefined
-            ? [[set.sessionId, set.sessionRevision] as const]
-            : [],
-        ),
-      ),
-    ]
-      .map(([sessionId, revision]) => ({ sessionId, revision }))
-      .sort((left, right) => left.sessionId.localeCompare(right.sessionId)),
-  );
-  const historyGuard = data.sourceFingerprint
-    ? `
+    const revisions = new Map<string, number | null>();
+    for (const { sessionId, sessionRevision } of comparableHistory) {
+      if (sessionId && sessionRevision !== undefined)
+        revisions.set(sessionId, sessionRevision);
+    }
+    const expected = JSON.stringify(
+      Array.from(revisions, ([sessionId, revision]) => ({
+        sessionId,
+        revision,
+      })),
+    );
+    const scope = [
+      ownerId,
+      JSON.stringify(exerciseIds),
+      JSON.stringify(slotIds),
+    ];
+    historyParams = [...scope, expected, expected, ...scope];
+    historyGuard = `
        AND NOT EXISTS (
          SELECT 1 FROM workout_session current_history
          WHERE current_history.ownerId = ?
@@ -718,8 +504,8 @@ export async function startWorkoutForOwner(
                  AND history_exercise.slotId IN (SELECT value FROM json_each(?))
              )
          )
-       )`
-    : "";
+       )`;
+  }
 
   const now = sync?.occurredAt ?? Date.now();
   const sessionId = data.sessionId ?? crypto.randomUUID();
@@ -727,57 +513,12 @@ export async function startWorkoutForOwner(
   const sessionExercises = [];
   const plannedSets = [];
   for (const [selectionIndex, selection] of selections.entries()) {
-    if (
-      selection.targetWeek === null ||
-      selection.weightGrams === null ||
-      selection.rep === null
-    ) {
-      continue;
-    }
-    const snapshot = parseSnapshot<SelectionSnapshot>(selection.snapshot);
-    const slot = slotForWeek(
-      snapshot.slot,
-      cycle.currentWeek,
-      selection.targetRpe,
+    const { snapshot, slot, recommendation, workSets } = source.planExercise(
+      selection,
+      selectionIndex,
     );
     const sessionExerciseId =
       data.sessionExerciseIds?.[selectionIndex] ?? crypto.randomUUID();
-    const recommendationInput = {
-      ownerId,
-      exerciseId: selection.exerciseId,
-      slotId: selection.slotId,
-      weightGrams: selection.weightGrams,
-      currentRep: selection.rep,
-      repMin: slot.repMin,
-      repMax: slot.repMax,
-      targetRpe: selection.targetRpe,
-      restSeconds: snapshot.slot.restMaxSeconds,
-      minIncrementGrams: snapshot.exercise.minIncrementGrams,
-      weightMode: snapshot.exercise.weightMode,
-      history: comparableHistory,
-      setCount: slot.setCount,
-      isPrimary: selectionIndex === 0,
-    } as const;
-    const calculatedRecommendation = recommendSet(recommendationInput);
-    const recommendation =
-      cycle.currentWeek === 1
-        ? {
-            ...recommendSet({ ...recommendationInput, history: [] }),
-            reasonCode: calculatedRecommendation.reasonCode,
-            params: calculatedRecommendation.params,
-            usedSetIds: calculatedRecommendation.usedSetIds,
-            previous: calculatedRecommendation.previous,
-          }
-        : calculatedRecommendation;
-    const recommendationSnapshot = {
-      ...recommendation,
-      source:
-        cycle.currentWeek === 1
-          ? "approved-target"
-          : selection.targetWeek === 1 && cycle.currentWeek > 1
-            ? "week-1-carryover"
-            : "m5-recommendation",
-    };
     sessionExercises.push({
       id: sessionExerciseId,
       sessionId,
@@ -786,7 +527,7 @@ export async function startWorkoutForOwner(
       orderIndex: snapshot.slot.orderIndex,
       exerciseSnapshot: JSON.stringify(snapshot.exercise),
       slotSnapshot: JSON.stringify({ ...slot, rule: snapshot.rule }),
-      recommendationSnapshot: JSON.stringify(recommendationSnapshot),
+      recommendationSnapshot: JSON.stringify(recommendation),
     });
     recommendation.warmup.forEach((warmup, orderIndex) => {
       plannedSets.push({
@@ -799,17 +540,7 @@ export async function startWorkoutForOwner(
         restSeconds: 0,
       });
     });
-    for (let orderIndex = 0; orderIndex < slot.setCount; orderIndex += 1) {
-      plannedSets.push({
-        sessionExerciseId,
-        kind: "work" as const,
-        orderIndex,
-        recommendedWeightGrams: recommendation.weightGrams,
-        recommendedRep: recommendation.reps[orderIndex] ?? recommendation.rep,
-        targetRpe: slot.setTargetRpes?.[orderIndex] ?? slot.targetRpe,
-        restSeconds: snapshot.slot.restMaxSeconds,
-      });
-    }
+    for (const set of workSets) plannedSets.push({ sessionExerciseId, ...set });
   }
   // Older offline starts include warmup IDs interleaved with the work set IDs.
   const sets =
@@ -859,18 +590,7 @@ export async function startWorkoutForOwner(
         cycle.id,
         day.id,
         selectionRowIds,
-        ...(data.sourceFingerprint
-          ? [
-              ownerId,
-              JSON.stringify(exerciseIds),
-              JSON.stringify(slotIds),
-              historyRevisionGuard,
-              historyRevisionGuard,
-              ownerId,
-              JSON.stringify(exerciseIds),
-              JSON.stringify(slotIds),
-            ]
-          : []),
+        ...historyParams,
       ),
   ];
   const readiness = data.readiness ?? {

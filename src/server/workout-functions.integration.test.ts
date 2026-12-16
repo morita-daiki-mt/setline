@@ -529,6 +529,15 @@ describe("online workout session core", () => {
       "UPDATE cycle_target SET approved = 0 WHERE cycleId = 'cycle-a' AND slotId = 'slot-press'",
     ).run();
 
+    const bootstrap = await getOfflineBootstrapForOwner(
+      DB,
+      "owner-a",
+      "00000000-0000-4000-8000-000000000031",
+      "Test browser",
+      "day-1",
+    );
+    expect(bootstrap.startTemplate).toBeNull();
+
     await expect(
       startWorkoutForOwner(DB, "owner-a", {
         dayId: "day-1",
@@ -1914,6 +1923,36 @@ describe("online workout session core", () => {
     ).rejects.toMatchObject({ status: 409 });
   });
 
+  it("updates a device only for its owner and preserves the last sync time", async () => {
+    const { db, DB } = fixture();
+    currentDb = db;
+    const deviceId = "00000000-0000-4000-8000-000000000088";
+    await Promise.all([
+      getOfflineBootstrapForOwner(DB, "owner-a", deviceId, "First"),
+      getOfflineBootstrapForOwner(DB, "owner-a", deviceId, "First"),
+    ]);
+    db.prepare("UPDATE device SET lastSyncedAt = 123 WHERE id = ?").run(
+      deviceId,
+    );
+    await expect(
+      getOfflineBootstrapForOwner(DB, "owner-b", deviceId, "Other"),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(
+      db.prepare("SELECT ownerId, name FROM device WHERE id = ?").get(deviceId),
+    ).toEqual({ ownerId: "owner-a", name: "First" });
+    const { device } = await getOfflineBootstrapForOwner(
+      DB,
+      "owner-a",
+      deviceId,
+      "Renamed",
+    );
+    expect(device).toEqual({
+      id: deviceId,
+      name: "Renamed",
+      lastSyncedAt: 123,
+    });
+  });
+
   it("includes an offline start template in the owner-scoped bootstrap", async () => {
     const value = fixture();
     currentDb = value.db;
@@ -1942,6 +1981,52 @@ describe("online workout session core", () => {
       "day-2",
     );
     expect(selected.startTemplate?.dayId).toBe("day-2");
+  });
+
+  it.each([
+    1, 2,
+  ])("matches offline and persisted recommendations in week %i", async (week) => {
+    const { db, DB } = fixture();
+    currentDb = db;
+    db.prepare("UPDATE cycle SET currentWeek = ? WHERE ownerId = ?").run(
+      week,
+      "owner-a",
+    );
+    const { startTemplate } = await getOfflineBootstrapForOwner(
+      DB,
+      "owner-a",
+      "00000000-0000-4000-8000-000000000031",
+      "Test browser",
+      "day-1",
+    );
+    if (!startTemplate) throw new Error("Missing start template");
+    await startWorkoutForOwner(DB, "owner-a", {
+      dayId: startTemplate.dayId,
+      sourceFingerprint: startTemplate.sourceFingerprint,
+      readiness: { bodyWeightKg: null, sleep: null, fatigue: null },
+    });
+    const { activeSession } = await getWorkoutDashboardForOwner(DB, "owner-a");
+    expect(activeSession?.exercises).toMatchObject(
+      startTemplate.exercises.map(({ exerciseId, recommendation, sets }) => ({
+        exerciseId,
+        recommendation,
+        sets: sets.map(
+          ({
+            kind,
+            recommendedWeightGrams,
+            recommendedRep,
+            targetRpe,
+            restSeconds,
+          }) => ({
+            kind,
+            recommendedWeightGrams,
+            recommendedRep,
+            targetRpe,
+            restSeconds,
+          }),
+        ),
+      })),
+    );
   });
 
   it("keeps an offline start template as a conflict after history changes", async () => {

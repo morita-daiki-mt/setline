@@ -6,8 +6,8 @@ import {
   redirect,
   useRouter,
 } from "@tanstack/react-router";
-import { type FormEvent, useEffect, useState } from "react";
-import { overlaySeriesSegments } from "#/domain/analytics";
+import { type FormEvent, useState } from "react";
+import { type OverlayPoint, overlaySeriesSegments } from "#/domain/analytics";
 import {
   type BodyPart,
   bodyPartGrowthSeries,
@@ -35,21 +35,16 @@ export const Route = createFileRoute("/progress")({
   }),
   loaderDeps: ({ search }) => search,
   loader: async ({ deps }) => {
-    const result = await (async () => {
-      try {
-        return {
-          analytics: unwrapServerResponse(await getAnalytics({ data: deps })),
-          offline: false,
-        };
-      } catch (error) {
-        if (error instanceof Response) throw error;
-        return { analytics: null, offline: true };
-      }
-    })();
+    let analytics: Analytics;
+    try {
+      analytics = unwrapServerResponse(await getAnalytics({ data: deps }));
+    } catch (error) {
+      if (error instanceof Response) throw error;
+      return { analytics: null };
+    }
     if (
       deps.exerciseId &&
-      result.analytics &&
-      !result.analytics.recordedExerciseIds.includes(deps.exerciseId)
+      !analytics.recordedExerciseIds.includes(deps.exerciseId)
     ) {
       throw redirect({
         to: "/progress",
@@ -57,7 +52,7 @@ export const Route = createFileRoute("/progress")({
         replace: true,
       });
     }
-    return result;
+    return { analytics };
   },
   pendingComponent: () => (
     <output className="text-sm text-[var(--muted)]">
@@ -67,12 +62,10 @@ export const Route = createFileRoute("/progress")({
   component: ProgressPage,
 });
 
-function formatDate(timestamp: number) {
-  return new Intl.DateTimeFormat("ja-JP", {
-    dateStyle: "medium",
-    timeZone: "Asia/Tokyo",
-  }).format(timestamp);
-}
+const formatDate = new Intl.DateTimeFormat("ja-JP", {
+  dateStyle: "medium",
+  timeZone: "Asia/Tokyo",
+}).format;
 
 function performanceLabel(point: {
   weightMode: string;
@@ -442,16 +435,7 @@ function OverlayChart({
   cycles,
 }: {
   cycles: { id: string; startDate: string }[];
-  points: readonly {
-    id: string;
-    sessionId: string;
-    cycleId: string;
-    slotId: string;
-    x: string;
-    startedAt: number;
-    value: number;
-    rep: number;
-  }[];
+  points: readonly OverlayPoint[];
 }) {
   const width = 640;
   const height = 220;
@@ -474,7 +458,7 @@ function OverlayChart({
           left.localeCompare(right, undefined, { numeric: true }),
         );
   const lineSegments = overlaySeriesSegments(points, xValues);
-  const values = points.map((point) => point.value);
+  const values = points.map((point) => point.weightKg);
   const min = values.length ? Math.min(...values) : 0;
   const max = values.length ? Math.max(...values) : 1;
   const span = max - min || 1;
@@ -529,7 +513,7 @@ function OverlayChart({
                   stroke={colors[seriesIndex % colors.length]}
                   strokeWidth="3"
                   points={points
-                    .map((point) => [x(point.x), y(point.value)].join(","))
+                    .map((point) => [x(point.x), y(point.weightKg)].join(","))
                     .join(" ")}
                 />
               ),
@@ -538,14 +522,14 @@ function OverlayChart({
               <circle
                 key={point.id}
                 cx={x(point.x)}
-                cy={y(point.value)}
+                cy={y(point.weightKg)}
                 r="4"
                 fill="var(--foreground)"
               >
                 <title>
                   {labels.get(point.cycleId)} 枠
                   {slots.indexOf(point.slotId) + 1} {point.x}:{" "}
-                  {point.value.toFixed(2)}kg / {point.rep}REP
+                  {point.weightKg.toFixed(2)}kg / {point.rep}REP
                 </title>
               </circle>
             ))}
@@ -575,7 +559,7 @@ function OverlayChart({
                     </td>
                     <td className="px-2 py-2">{point.x}</td>
                     <td className="px-2 py-2">
-                      {point.value.toFixed(2)}kg / {point.rep}REP
+                      {point.weightKg.toFixed(2)}kg / {point.rep}REP
                     </td>
                     <td className="px-2 py-2">{formatDate(point.startedAt)}</td>
                     <td className="px-2 py-2">
@@ -598,43 +582,21 @@ function OverlayChart({
   );
 }
 
-function ProgressPage() {
-  const { analytics, offline } = Route.useLoaderData();
+type Analytics = Awaited<ReturnType<typeof getAnalytics>>;
+
+function ProgressFilterForm({
+  cycles,
+  recordedExercises,
+}: {
+  cycles: Analytics["cycles"];
+  recordedExercises: Analytics["exercises"];
+}) {
   const search = Route.useSearch();
   const router = useRouter();
   const [from, setFrom] = useState(search.from ?? "");
   const [to, setTo] = useState(search.to ?? "");
   const [exerciseId, setExerciseId] = useState(search.exerciseId ?? "");
   const [cycleIds, setCycleIds] = useState(search.cycleIds);
-  const cycleIdsKey = JSON.stringify(search.cycleIds);
-
-  useEffect(() => {
-    setFrom(search.from ?? "");
-    setTo(search.to ?? "");
-    setExerciseId(search.exerciseId ?? "");
-  }, [search.from, search.to, search.exerciseId]);
-  useEffect(() => {
-    setCycleIds(JSON.parse(cycleIdsKey) as string[]);
-  }, [cycleIdsKey]);
-
-  if (offline || !analytics) {
-    return (
-      <section className="mx-auto flex w-full max-w-5xl flex-col gap-5">
-        <h1 className="text-3xl font-semibold tracking-tight">進捗</h1>
-        <div className="rounded-xl border border-[var(--warning)] p-5 text-sm">
-          <p>進捗の閲覧には通信が必要です。</p>
-          <Button
-            className="mt-3"
-            variant="secondary"
-            onPress={() => void router.invalidate()}
-          >
-            再試行
-          </Button>
-        </div>
-      </section>
-    );
-  }
-
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     event.currentTarget.closest("details")?.removeAttribute("open");
@@ -649,6 +611,174 @@ function ProgressPage() {
     });
   }
 
+  return (
+    <form
+      className="grid grid-cols-1 gap-4 px-4 pb-4 sm:grid-cols-2 lg:grid-cols-4"
+      onSubmit={submit}
+    >
+      <label className="grid gap-2 text-sm">
+        開始日
+        <input
+          type="date"
+          value={from}
+          onChange={(event) => setFrom(event.target.value)}
+        />
+      </label>
+      <label className="grid gap-2 text-sm">
+        終了日
+        <input
+          type="date"
+          min={from || undefined}
+          value={to}
+          onChange={(event) => setTo(event.target.value)}
+        />
+      </label>
+      <label className="grid gap-2 text-sm">
+        種目
+        <select
+          value={exerciseId}
+          onChange={(event) => setExerciseId(event.target.value)}
+        >
+          <option value="">すべての種目</option>
+          {recordedExercises.map((exercise) => (
+            <option key={exercise.id} value={exercise.id}>
+              {exercise.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <Button className="min-h-11 self-end" type="submit">
+        適用
+      </Button>
+      <fieldset className="grid gap-2 text-sm sm:col-span-2 lg:col-span-4">
+        <legend>サイクル（最大3件）</legend>
+        <div className="flex flex-wrap gap-3">
+          {cycles.map((cycle) => (
+            <label
+              key={cycle.id}
+              className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[var(--border)] px-3"
+            >
+              <input
+                type="checkbox"
+                checked={cycleIds.includes(cycle.id)}
+                onChange={(event) =>
+                  setCycleIds((current) =>
+                    event.target.checked
+                      ? [...current, cycle.id].slice(-3)
+                      : current.filter((id) => id !== cycle.id),
+                  )
+                }
+              />
+              {cycle.startDate} 開始
+            </label>
+          ))}
+        </div>
+      </fieldset>
+    </form>
+  );
+}
+
+function ProgressOverview({
+  analytics,
+  recordedExercises,
+}: {
+  analytics: Analytics;
+  recordedExercises: Analytics["exercises"];
+}) {
+  const search = Route.useSearch();
+  const pointsByExercise = Map.groupBy(
+    analytics.charts.weightRep,
+    (point) => point.exerciseId,
+  );
+  const e1rmByExercise = Map.groupBy(
+    analytics.charts.e1rm,
+    (point) => point.exerciseId,
+  );
+  const partSeries = bodyPartGrowthSeries(
+    analytics.exercises,
+    analytics.charts.e1rm,
+  );
+
+  return (
+    <section>
+      <BodyPartChart series={partSeries} />
+      <h2 className="mb-3 mt-6 text-lg font-semibold">種目別の進捗</h2>
+      {recordedExercises.length === 0 ? (
+        <p className="text-sm text-[var(--muted)]">
+          この期間の記録はありません。
+        </p>
+      ) : (
+        <div className="divide-y divide-[var(--border)] border-y border-[var(--border)]">
+          {recordedExercises.map((exercise) => {
+            const points = pointsByExercise.get(exercise.id) ?? [];
+            const first = points[0];
+            const latest = points.at(-1);
+            const estimates = e1rmByExercise.get(exercise.id) ?? [];
+            const change =
+              estimates.length > 1
+                ? (estimates.at(-1)?.e1rmKg ?? 0) - estimates[0].e1rmKg
+                : null;
+            return (
+              <Link
+                key={exercise.id}
+                to="/progress"
+                search={{ ...search, exerciseId: exercise.id }}
+                className="grid grid-cols-2 items-center gap-x-3 gap-y-2 py-4 [overflow-wrap:anywhere] hover:bg-[var(--surface-1)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] lg:grid-cols-[2fr_1.5fr_1.5fr_1fr] lg:px-3"
+              >
+                <h3 className="col-span-2 flex items-center justify-between gap-2 font-semibold lg:col-span-1">
+                  {exercise.name}
+                  <IconChevronRight
+                    aria-hidden="true"
+                    size={18}
+                    stroke={1.75}
+                    className="shrink-0 text-[var(--muted)]"
+                  />
+                </h3>
+                {first && latest ? (
+                  <>
+                    <p className="text-sm text-[var(--muted)] only-of-type:col-span-2 lg:only-of-type:col-span-1">
+                      {points.length === 1 ? "初回・直近" : "直近"}{" "}
+                      {formatDate(latest.startedAt)}
+                      <strong className="block text-lg font-semibold text-[var(--foreground)]">
+                        {performanceLabel(latest)}
+                      </strong>
+                    </p>
+                    {points.length > 1 && (
+                      <p className="text-sm text-[var(--muted)]">
+                        初回 {formatDate(first.startedAt)}
+                        <span className="block text-base leading-7">
+                          {performanceLabel(first)}
+                        </span>
+                      </p>
+                    )}
+                    {change !== null ? (
+                      <p className="col-span-2 flex items-baseline gap-2 text-sm text-[var(--muted)] lg:col-span-1 lg:block lg:text-right">
+                        推定1RMの変化
+                        <span className="block text-base font-medium text-[var(--foreground)]">
+                          {change > 0 ? "+" : ""}
+                          {change.toFixed(1)}kg
+                        </span>
+                      </p>
+                    ) : null}
+                  </>
+                ) : null}
+              </Link>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function ExerciseProgress({
+  analytics,
+  name,
+}: {
+  analytics: Analytics;
+  name: string;
+}) {
+  const search = Route.useSearch();
   const weightRep = analytics.charts.weightRep.map((point) => ({
     id: point.id,
     sessionId: point.sessionId,
@@ -670,235 +800,29 @@ function ProgressPage() {
     value: point.rep,
     label: `${point.isPr ? "PR / " : point.isBaseline ? "基準 / " : ""}${point.weightKg}kg`,
   }));
-  const overlay = analytics.charts.overlay.map((point) => ({
-    id: point.id,
-    sessionId: point.sessionId,
-    cycleId: point.cycleId,
-    slotId: point.slotId,
-    x: point.x,
-    startedAt: point.startedAt,
-    value: point.weightKg,
-    rep: point.rep,
-  }));
-  const selectedExercise = analytics.exercises.find(
-    (exercise) => exercise.id === search.exerciseId,
-  );
-  const recordedExercises = analytics.exercises.filter((exercise) =>
-    analytics.recordedExerciseIds.includes(exercise.id),
-  );
-  const pointsByExercise = Map.groupBy(
-    analytics.charts.weightRep,
-    (point) => point.exerciseId,
-  );
-  const e1rmByExercise = Map.groupBy(
-    analytics.charts.e1rm,
-    (point) => point.exerciseId,
-  );
-  const partSeries = bodyPartGrowthSeries(
-    analytics.exercises,
-    analytics.charts.e1rm,
-  );
-
   return (
-    <section className="mx-auto flex w-full max-w-6xl flex-col gap-6">
-      <header>
-        <p className="text-sm text-[var(--muted)]">種目ごとの記録</p>
-        <h1 className="mt-1 text-3xl font-semibold tracking-tight">進捗</h1>
-      </header>
-
-      <details className="filter-panel">
-        <summary>
-          表示条件
-          <span>
-            {selectedExercise?.name ?? "すべての種目"}{" "}
-            <span className="inline-block">
-              {analytics.from} 〜 {analytics.to}
-            </span>
-            {search.cycleIds.length
-              ? ` / ${search.cycleIds.length}サイクル`
-              : ""}
-          </span>
-        </summary>
-        <form
-          className="grid grid-cols-1 gap-4 px-4 pb-4 sm:grid-cols-2 lg:grid-cols-4"
-          onSubmit={submit}
+    <>
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+        <Link
+          className="inline-flex min-h-11 items-center justify-self-start text-sm text-[var(--accent)] xl:col-span-2"
+          to="/progress"
+          search={{ ...search, exerciseId: undefined }}
         >
-          <label className="grid gap-2 text-sm">
-            開始日
-            <input
-              type="date"
-              value={from}
-              onChange={(event) => setFrom(event.target.value)}
-            />
-          </label>
-          <label className="grid gap-2 text-sm">
-            終了日
-            <input
-              type="date"
-              min={from || undefined}
-              value={to}
-              onChange={(event) => setTo(event.target.value)}
-            />
-          </label>
-          <label className="grid gap-2 text-sm">
-            種目
-            <select
-              value={exerciseId}
-              onChange={(event) => setExerciseId(event.target.value)}
-            >
-              <option value="">すべての種目</option>
-              {recordedExercises.map((exercise) => (
-                <option key={exercise.id} value={exercise.id}>
-                  {exercise.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <Button className="min-h-11 self-end" type="submit">
-            適用
-          </Button>
-          <fieldset className="grid gap-2 text-sm sm:col-span-2 lg:col-span-4">
-            <legend>サイクル（最大3件）</legend>
-            <div className="flex flex-wrap gap-3">
-              {analytics.cycles.map((cycle) => (
-                <label
-                  key={cycle.id}
-                  className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[var(--border)] px-3"
-                >
-                  <input
-                    type="checkbox"
-                    checked={cycleIds.includes(cycle.id)}
-                    onChange={(event) =>
-                      setCycleIds((current) =>
-                        event.target.checked
-                          ? [...current, cycle.id].slice(-3)
-                          : current.filter((id) => id !== cycle.id),
-                      )
-                    }
-                  />
-                  {cycle.startDate} 開始
-                </label>
-              ))}
-            </div>
-          </fieldset>
-        </form>
-        {(search.from ||
-          search.to ||
-          search.exerciseId ||
-          search.cycleIds.length > 0) && (
-          <Link
-            className="mx-4 mb-2 inline-flex min-h-11 items-center text-sm text-[var(--accent)]"
-            to="/progress"
-            search={{
-              from: undefined,
-              to: undefined,
-              exerciseId: undefined,
-              cycleIds: [],
-            }}
-          >
-            表示条件をリセット
-          </Link>
-        )}
-      </details>
-      {!selectedExercise ? (
-        <section>
-          <BodyPartChart key={JSON.stringify(search)} series={partSeries} />
-          <h2 className="mb-3 mt-6 text-lg font-semibold">種目別の進捗</h2>
-          {recordedExercises.length === 0 ? (
-            <p className="text-sm text-[var(--muted)]">
-              この期間の記録はありません。
-            </p>
-          ) : (
-            <div className="divide-y divide-[var(--border)] border-y border-[var(--border)]">
-              {recordedExercises.map((exercise) => {
-                const points = pointsByExercise.get(exercise.id) ?? [];
-                const first = points[0];
-                const latest = points.at(-1);
-                const estimates = e1rmByExercise.get(exercise.id) ?? [];
-                const change =
-                  estimates.length > 1
-                    ? (estimates.at(-1)?.e1rmKg ?? 0) - estimates[0].e1rmKg
-                    : null;
-                return (
-                  <Link
-                    key={exercise.id}
-                    to="/progress"
-                    search={{
-                      from: search.from,
-                      to: search.to,
-                      exerciseId: exercise.id,
-                      cycleIds: search.cycleIds,
-                    }}
-                    className="grid grid-cols-2 items-center gap-x-3 gap-y-2 py-4 [overflow-wrap:anywhere] hover:bg-[var(--surface-1)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] lg:grid-cols-[2fr_1.5fr_1.5fr_1fr] lg:px-3"
-                  >
-                    <h3 className="col-span-2 flex items-center justify-between gap-2 font-semibold lg:col-span-1">
-                      {exercise.name}
-                      <IconChevronRight
-                        aria-hidden="true"
-                        size={18}
-                        stroke={1.75}
-                        className="shrink-0 text-[var(--muted)]"
-                      />
-                    </h3>
-                    {first && latest ? (
-                      <>
-                        <p className="text-sm text-[var(--muted)] only-of-type:col-span-2 lg:only-of-type:col-span-1">
-                          {points.length === 1 ? "初回・直近" : "直近"}{" "}
-                          {formatDate(latest.startedAt)}
-                          <strong className="block text-lg font-semibold text-[var(--foreground)]">
-                            {performanceLabel(latest)}
-                          </strong>
-                        </p>
-                        {points.length > 1 && (
-                          <p className="text-sm text-[var(--muted)]">
-                            初回 {formatDate(first.startedAt)}
-                            <span className="block text-base leading-7">
-                              {performanceLabel(first)}
-                            </span>
-                          </p>
-                        )}
-                        {change !== null ? (
-                          <p className="col-span-2 flex items-baseline gap-2 text-sm text-[var(--muted)] lg:col-span-1 lg:block lg:text-right">
-                            推定1RMの変化
-                            <span className="block text-base font-medium text-[var(--foreground)]">
-                              {change > 0 ? "+" : ""}
-                              {change.toFixed(1)}kg
-                            </span>
-                          </p>
-                        ) : null}
-                      </>
-                    ) : null}
-                  </Link>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      ) : (
-        <div
-          key={JSON.stringify(search)}
-          className="grid grid-cols-1 gap-4 xl:grid-cols-2"
-        >
-          <Link
-            className="inline-flex min-h-11 items-center justify-self-start text-sm text-[var(--accent)] xl:col-span-2"
-            to="/progress"
-            search={{ ...search, exerciseId: undefined }}
-          >
-            ← 種目一覧へ戻る
-          </Link>
-          <h2 className="text-xl font-semibold xl:col-span-2">
-            {selectedExercise.name}の推移
-          </h2>
-          <Chart title="重量とREP" points={weightRep} valueLabel="kg" />
-          <Chart title="e1RM" points={e1rm} valueLabel="kg" />
-          <Chart title="REP PR" points={repPr} valueLabel="REP" />
-          <OverlayChart points={overlay} cycles={analytics.cycles} />
-          <p className="text-sm text-[var(--muted)] xl:col-span-2">
-            {analytics.rules.e1rm}
-          </p>
-        </div>
-      )}
-      {selectedExercise && analytics.charts.sameRpe.length > 0 ? (
+          ← 種目一覧へ戻る
+        </Link>
+        <h2 className="text-xl font-semibold xl:col-span-2">{name}の推移</h2>
+        <Chart title="重量とREP" points={weightRep} valueLabel="kg" />
+        <Chart title="e1RM" points={e1rm} valueLabel="kg" />
+        <Chart title="REP PR" points={repPr} valueLabel="REP" />
+        <OverlayChart
+          points={analytics.charts.overlay}
+          cycles={analytics.cycles}
+        />
+        <p className="text-sm text-[var(--muted)] xl:col-span-2">
+          {analytics.rules.e1rm}
+        </p>
+      </div>
+      {analytics.charts.sameRpe.length > 0 ? (
         <section className="rounded-xl border border-[var(--border)] bg-[var(--surface-1)] p-5">
           <h2 className="font-medium">同RPE比較</h2>
           <div className="mt-3 overflow-x-auto">
@@ -928,6 +852,96 @@ function ProgressPage() {
           </div>
         </section>
       ) : null}
+    </>
+  );
+}
+
+function ProgressPage() {
+  const { analytics } = Route.useLoaderData();
+  const search = Route.useSearch();
+  const router = useRouter();
+  if (!analytics) {
+    return (
+      <section className="mx-auto flex w-full max-w-5xl flex-col gap-5">
+        <h1 className="text-3xl font-semibold tracking-tight">進捗</h1>
+        <div className="rounded-xl border border-[var(--warning)] p-5 text-sm">
+          <p>進捗の閲覧には通信が必要です。</p>
+          <Button
+            className="mt-3"
+            variant="secondary"
+            onPress={() => void router.invalidate()}
+          >
+            再試行
+          </Button>
+        </div>
+      </section>
+    );
+  }
+
+  const selectedExercise = analytics.exercises.find(
+    (exercise) => exercise.id === search.exerciseId,
+  );
+  const searchKey = JSON.stringify(search);
+  const recordedIds = new Set(analytics.recordedExerciseIds);
+  const recordedExercises = analytics.exercises.filter((exercise) =>
+    recordedIds.has(exercise.id),
+  );
+  return (
+    <section className="mx-auto flex w-full max-w-6xl flex-col gap-6">
+      <header>
+        <p className="text-sm text-[var(--muted)]">種目ごとの記録</p>
+        <h1 className="mt-1 text-3xl font-semibold tracking-tight">進捗</h1>
+      </header>
+
+      <details className="filter-panel">
+        <summary>
+          表示条件
+          <span>
+            {selectedExercise?.name ?? "すべての種目"}{" "}
+            <span className="inline-block">
+              {analytics.from} 〜 {analytics.to}
+            </span>
+            {search.cycleIds.length
+              ? ` / ${search.cycleIds.length}サイクル`
+              : ""}
+          </span>
+        </summary>
+        <ProgressFilterForm
+          key={searchKey}
+          cycles={analytics.cycles}
+          recordedExercises={recordedExercises}
+        />
+        {(search.from ||
+          search.to ||
+          search.exerciseId ||
+          search.cycleIds.length > 0) && (
+          <Link
+            className="mx-4 mb-2 inline-flex min-h-11 items-center text-sm text-[var(--accent)]"
+            to="/progress"
+            search={{
+              from: undefined,
+              to: undefined,
+              exerciseId: undefined,
+              cycleIds: [],
+            }}
+          >
+            表示条件をリセット
+          </Link>
+        )}
+      </details>
+      {selectedExercise ? (
+        <ExerciseProgress
+          key={searchKey}
+          analytics={analytics}
+          name={selectedExercise.name}
+        />
+      ) : (
+        <ProgressOverview
+          key={searchKey}
+          analytics={analytics}
+          recordedExercises={recordedExercises}
+        />
+      )}
     </section>
   );
 }

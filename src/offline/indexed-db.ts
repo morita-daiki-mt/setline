@@ -86,21 +86,29 @@ export function getOfflineDatabase() {
 async function selectOwner(db: SetlineOfflineDatabase, ownerId: string) {
   const current = await db.meta.get("owner");
   if (current?.value === ownerId) return;
-  await db.transaction(
-    "rw",
-    [db.bootstrap, db.activeSession, db.outbox, db.conflicts, db.meta],
-    async () => {
-      await Promise.all([
-        db.bootstrap.clear(),
-        db.activeSession.clear(),
-        db.outbox.clear(),
-        db.conflicts.clear(),
-        db.meta.clear(),
-      ]);
-      await db.meta.put({ key: "owner", value: ownerId });
+  await resetOfflineDatabase(db, ownerId);
+}
+
+async function resetOfflineDatabase(
+  db: SetlineOfflineDatabase,
+  nextOwner: string | null,
+) {
+  const tables = [
+    db.bootstrap,
+    db.activeSession,
+    db.outbox,
+    db.conflicts,
+    db.meta,
+  ];
+  await db.transaction("rw", tables, async () => {
+    if (nextOwner !== null && (await db.meta.get("owner"))?.value === nextOwner)
+      return;
+    await Promise.all(tables.map((table) => table.clear()));
+    if (nextOwner !== null) {
+      await db.meta.put({ key: "owner", value: nextOwner });
       assertOfflineAccess();
-    },
-  );
+    }
+  });
 }
 
 export async function getCachedOwnerId() {
@@ -111,30 +119,31 @@ export async function getDeviceIdentity(ownerId?: string) {
   const db = getOfflineDatabase();
   if (!db) return null;
   if (ownerId) await selectOwner(db, ownerId);
-  const selectedOwner = ownerId ?? (await getCachedOwnerId());
-  if (!selectedOwner) return null;
-  const existing = await db.meta.get("device");
-  if (existing) {
-    const identity = JSON.parse(existing.value) as {
-      id: string;
-      name: string;
-      ownerId: string;
-    };
-    if (identity.ownerId === selectedOwner) return identity;
-  }
-  const identity = {
-    id: crypto.randomUUID(),
-    name:
-      typeof navigator !== "undefined" && navigator.userAgent.includes("iPhone")
-        ? "iPhone"
-        : "ブラウザ",
-    ownerId: selectedOwner,
-  };
-  await db.transaction("rw", db.meta, async () => {
+  return db.transaction("rw", db.meta, async () => {
+    const selectedOwner = (await db.meta.get("owner"))?.value;
+    if (!selectedOwner || (ownerId && selectedOwner !== ownerId)) return null;
     assertOfflineAccess();
+    const existing = await db.meta.get("device");
+    if (existing) {
+      const identity = JSON.parse(existing.value) as {
+        id: string;
+        name: string;
+        ownerId: string;
+      };
+      if (identity.ownerId === selectedOwner) return identity;
+    }
+    const identity = {
+      id: crypto.randomUUID(),
+      name:
+        typeof navigator !== "undefined" &&
+        navigator.userAgent.includes("iPhone")
+          ? "iPhone"
+          : "ブラウザ",
+      ownerId: selectedOwner,
+    };
     await db.meta.put({ key: "device", value: JSON.stringify(identity) });
+    return identity;
   });
-  return identity;
 }
 
 export async function saveDashboard(
@@ -183,12 +192,6 @@ export async function loadCachedDashboard(ownerId?: string | null) {
     return null;
   }
   return record.dashboard;
-}
-
-export async function getCachedActiveSession(sessionId: string) {
-  const db = getOfflineDatabase();
-  if (!db) return null;
-  return (await db.activeSession.get(sessionId))?.payload ?? null;
 }
 
 function mutateWorkout(
@@ -464,12 +467,11 @@ export async function queueOfflineMutation(
   );
 }
 
-export async function listOutbox() {
-  const db = getOfflineDatabase();
-  if (!db) return [];
-  return (await db.outbox.orderBy("sequence").toArray()).map(
-    ({ sequence: _, ...mutation }) => mutation,
-  );
+export async function nextOutboxMutation() {
+  const row = await getOfflineDatabase()?.outbox.orderBy("sequence").first();
+  if (!row) return null;
+  const { sequence: _, ...mutation } = row;
+  return mutation;
 }
 
 export async function getOutboxCount() {
@@ -521,18 +523,5 @@ export async function clearOfflineData() {
   }
   // Cleanup must also work after offline access has been disabled by sign-out.
   if (!database) database = new SetlineOfflineDatabase();
-  const db = database;
-  await db.transaction(
-    "rw",
-    [db.bootstrap, db.activeSession, db.outbox, db.conflicts, db.meta],
-    async () => {
-      await Promise.all([
-        db.bootstrap.clear(),
-        db.activeSession.clear(),
-        db.outbox.clear(),
-        db.conflicts.clear(),
-        db.meta.clear(),
-      ]);
-    },
-  );
+  await resetOfflineDatabase(database, null);
 }

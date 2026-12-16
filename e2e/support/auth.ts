@@ -14,6 +14,25 @@ export function testEnv(name: string) {
   return match[1].trim().replace(/^['"]|['"]$/g, "");
 }
 
+export function runFixtureSql(sql: string) {
+  execFileSync(
+    "pnpm",
+    [
+      "exec",
+      "cf",
+      "d1",
+      "raw",
+      databaseId,
+      "--local",
+      "--persist-to",
+      "/tmp/setline-e2e",
+      "--sql",
+      sql,
+    ],
+    { stdio: "ignore" },
+  );
+}
+
 function seedWorkoutFixture() {
   const allowedUserId = testEnv("GITHUB_ALLOWED_USER_ID");
   if (!/^\d+$/.test(allowedUserId)) {
@@ -36,37 +55,9 @@ function seedWorkoutFixture() {
     ],
     { stdio: "ignore" },
   );
-  execFileSync(
-    "pnpm",
-    [
-      "exec",
-      "cf",
-      "d1",
-      "raw",
-      databaseId,
-      "--local",
-      "--persist-to",
-      "/tmp/setline-e2e",
-      "--sql",
-      readFileSync("e2e/workout-fixture.sql", "utf8"),
-    ],
-    { stdio: "ignore" },
-  );
-  execFileSync(
-    "pnpm",
-    [
-      "exec",
-      "cf",
-      "d1",
-      "raw",
-      databaseId,
-      "--local",
-      "--persist-to",
-      "/tmp/setline-e2e",
-      "--sql",
-      `UPDATE account SET accountId = '${allowedUserId}' WHERE id = 'e2e-account'`,
-    ],
-    { stdio: "ignore" },
+  runFixtureSql(readFileSync("e2e/workout-fixture.sql", "utf8"));
+  runFixtureSql(
+    `UPDATE account SET accountId = '${allowedUserId}' WHERE id = 'e2e-account'`,
   );
 }
 

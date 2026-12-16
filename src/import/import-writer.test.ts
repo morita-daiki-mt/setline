@@ -253,6 +253,18 @@ function fixture() {
   return { db, DB: d1Adapter(db) };
 }
 
+function failSecondBatch(db: D1Database) {
+  let batchCount = 0;
+  return {
+    prepare: db.prepare,
+    batch: async (statements: D1PreparedStatement[]) => {
+      batchCount += 1;
+      if (batchCount === 2) throw new Error("injected session failure");
+      return db.batch(statements);
+    },
+  } as unknown as D1Database;
+}
+
 const historyInput = getHistoryInputSchema.parse({});
 
 describe("normalized import writer", () => {
@@ -353,15 +365,7 @@ describe("normalized import writer", () => {
   it("resumes after a session batch fails without duplicating the first session", async () => {
     const fixtureDb = fixture();
     db = fixtureDb.db;
-    let batchCount = 0;
-    const failingDb = {
-      prepare: fixtureDb.DB.prepare,
-      batch: async (statements: D1PreparedStatement[]) => {
-        batchCount += 1;
-        if (batchCount === 2) throw new Error("injected session failure");
-        return fixtureDb.DB.batch(statements);
-      },
-    } as unknown as D1Database;
+    const failingDb = failSecondBatch(fixtureDb.DB);
 
     await expect(
       applyNormalizedImport({
@@ -408,15 +412,7 @@ describe("normalized import writer", () => {
     db.exec(
       "INSERT INTO cycle (id, ownerId, programId, startDate, currentWeek, status, createdAt) VALUES ('cycle-import-other', 'owner-a', 'program-import', '2026-08-01', 1, 'completed', 0)",
     );
-    let batchCount = 0;
-    const failingDb = {
-      prepare: fixtureDb.DB.prepare,
-      batch: async (statements: D1PreparedStatement[]) => {
-        batchCount += 1;
-        if (batchCount === 2) throw new Error("injected session failure");
-        return fixtureDb.DB.batch(statements);
-      },
-    } as unknown as D1Database;
+    const failingDb = failSecondBatch(fixtureDb.DB);
     const sourceHash = "e".repeat(64);
     await expect(
       applyNormalizedImport({
@@ -437,20 +433,15 @@ describe("normalized import writer", () => {
         references: otherReferences,
       }),
     ).rejects.toMatchObject({ code: "invalid-reference" });
+    expect(db.prepare("SELECT status FROM import_run").get()).toEqual({
+      status: "failed",
+    });
   });
 
   it("does not resume a failed run with a different normalized result", async () => {
     const fixtureDb = fixture();
     db = fixtureDb.db;
-    let batchCount = 0;
-    const failingDb = {
-      prepare: fixtureDb.DB.prepare,
-      batch: async (statements: D1PreparedStatement[]) => {
-        batchCount += 1;
-        if (batchCount === 2) throw new Error("injected session failure");
-        return fixtureDb.DB.batch(statements);
-      },
-    } as unknown as D1Database;
+    const failingDb = failSecondBatch(fixtureDb.DB);
     const sourceHash = "g".repeat(64);
     await expect(
       applyNormalizedImport({
@@ -473,6 +464,9 @@ describe("normalized import writer", () => {
         references: references(),
       }),
     ).rejects.toMatchObject({ code: "invalid-reference" });
+    expect(db.prepare("SELECT status FROM import_run").get()).toEqual({
+      status: "failed",
+    });
   });
 
   it("finishes an import that has no technique rows", async () => {

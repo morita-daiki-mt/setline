@@ -2,6 +2,7 @@ import { Button } from "@heroui/react";
 import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { type FormEvent, useEffect, useState } from "react";
 import { statusLabels } from "#/components/workout-labels";
+import { formatDate, formatDuration } from "#/lib/history-format";
 import { unwrapServerResponse } from "#/lib/server-response";
 import { getHistory } from "#/server/history-functions";
 
@@ -39,19 +40,6 @@ export const Route = createFileRoute("/history/")({
 function HistoryPage() {
   const search = Route.useSearch();
   return <HistoryIndex key={JSON.stringify(search)} />;
-}
-
-function formatDate(timestamp: number) {
-  return new Intl.DateTimeFormat("ja-JP", {
-    dateStyle: "medium",
-    timeStyle: "short",
-    timeZone: "Asia/Tokyo",
-  }).format(timestamp);
-}
-
-function formatDuration(startedAt: number, endedAt: number | null) {
-  if (endedAt === null) return "未完了";
-  return `${Math.floor(Math.max(0, endedAt - startedAt) / 60000)}分`;
 }
 
 function historySearch(search: ReturnType<typeof Route.useSearch>) {
